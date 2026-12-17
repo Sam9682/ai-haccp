@@ -1,0 +1,7 @@
+# Remote MCP server (Streamable HTTP). The legacy stdio server keeps mcp==1.0.0
+# in src/backend/requirements.txt and is not affected by this file.
+# Spike (task 1.1) validated 1.30.0 with stateless_http and json_response.
+mcp>=1.30,<2
+prometheus_client>=0.20,<1
+# PDF register export (services/exports.py).
+reportlab>=4.0,<5

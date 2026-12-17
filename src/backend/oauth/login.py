@@ -1,0 +1,435 @@
+"""Login, consent, and SSO hook of the authorization server (task 6.3).
+
+Flow: ``/oauth/authorize`` validates the request and calls ``begin_login``.
+The pending request is kept in a signed, ``HttpOnly``, ``SameSite=Lax`` cookie
+together with a CSRF token. The user authenticates at ``/login`` (password or
+SSO), then ``/oauth/consent`` shows the client and the scopes. Approval calls
+``OAuthService.issue_authorization_code`` and redirects to the client.
+
+The cookie holds no secret except the CSRF token. It is re-validated against
+the client registry when the consent is posted.
+"""
+import base64
+import dataclasses
+import hashlib
+import hmac
+import html
+import json
+import logging
+import os
+import secrets
+import time
+from dataclasses import dataclass
+from typing import Callable, Optional
+from urllib.parse import parse_qsl, urlencode
+
+from fastapi import APIRouter, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from starlette.concurrency import run_in_threadpool
+
+from . import identity
+from .routes import NO_STORE, PAGE_HEADERS, _form, _redirect_with, error_page, source_address
+from .service import (
+    AuthorizationPageError, AuthorizationRedirectError, AuthorizationRequest, OAuthError,
+    OAuthService,
+)
+from .settings import SUPPORTED_SCOPES, SettingsError
+from .throttle import LoginThrottle, ThrottleLimits
+
+log = logging.getLogger(__name__)
+
+COOKIE_NAME = "haccp_oauth_pending"
+PENDING_TTL_SECONDS = 600
+MAX_FIELD = 1024
+
+SCOPE_LABELS_FR = {
+    "haccp.profile.read": "Consulter votre profil et la liste de vos établissements",
+    "haccp.config.read": "Consulter la configuration (équipements, zones de nettoyage)",
+    "haccp.config.write": "Modifier la configuration (établissements, équipements, zones de nettoyage)",
+    "haccp.records.read": "Consulter les relevés de température et de nettoyage, et l'état du jour",
+    "haccp.records.write": "Enregistrer des relevés de température et de nettoyage",
+    "haccp.incidents.read": "Consulter les incidents",
+    "haccp.incidents.write": "Déclarer des actions correctives et clôturer des incidents",
+    "haccp.records.correct": "Corriger des relevés existants (l'original est conservé)",
+    "haccp.export": "Exporter le registre",
+    "haccp.audit.read": "Consulter l'historique d'audit",
+}
+
+AuditHook = Callable[[str, dict], None]
+
+
+# ---- signed cookie -------------------------------------------------------
+
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def _unb64(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+class CookieSigner:
+    """HMAC-SHA256 over a JSON payload with an expiry. Not encrypted."""
+
+    def __init__(self, secret: str, clock=time.time):
+        if len(secret or "") < 32:
+            raise SettingsError("OAUTH_COOKIE_SECRET must be at least 32 characters")
+        self._key = secret.encode("utf-8")
+        self._clock = clock
+
+    def _mac(self, body: str) -> str:
+        return _b64(hmac.new(self._key, body.encode(), hashlib.sha256).digest())
+
+    def dumps(self, data: dict, ttl: int = PENDING_TTL_SECONDS) -> str:
+        body = _b64(json.dumps({**data, "exp": int(self._clock()) + ttl},
+                               separators=(",", ":")).encode())
+        return f"{body}.{self._mac(body)}"
+
+    def loads(self, value: Optional[str]) -> Optional[dict]:
+        if not value or value.count(".") != 1:
+            return None
+        body, mac = value.split(".")
+        if not hmac.compare_digest(self._mac(body), mac):
+            return None
+        try:
+            data = json.loads(_unb64(body))
+        except ValueError:
+            return None
+        if not isinstance(data, dict) or data.get("exp", 0) < self._clock():
+            return None
+        return data
+
+
+@dataclass(frozen=True)
+class LoginSettings:
+    cookie_secret: str
+    sso_provider_url: str = ""
+    limits: ThrottleLimits = ThrottleLimits()
+
+    @classmethod
+    def from_env(cls, environ=None) -> "LoginSettings":
+        env = environ if environ is not None else os.environ
+        try:
+            limits = ThrottleLimits.from_env(env)
+        except ValueError as exc:
+            raise SettingsError(str(exc)) from exc
+        return cls(cookie_secret=env.get("OAUTH_COOKIE_SECRET", ""),
+                   sso_provider_url=(env.get("SSO_PROVIDER_URL") or "").strip(),
+                   limits=limits)
+
+
+# ---- pages ---------------------------------------------------------------
+
+_STYLE = ("body{font-family:sans-serif;max-width:34rem;margin:2rem auto;padding:0 1rem}"
+          "label{display:block;margin:.8rem 0 .2rem}input[type=text],input[type=password]{width:100%;padding:.4rem}"
+          "button{margin:1rem .5rem 0 0;padding:.5rem 1rem}.err{color:#a00}ul{padding-left:1.2rem}li{margin:.3rem 0}")
+
+
+def _page(title: str, body: str, status: int = 200, headers: Optional[dict] = None) -> HTMLResponse:
+    doc = ('<!doctype html><html lang="fr"><head><meta charset="utf-8">'
+           '<meta name="viewport" content="width=device-width,initial-scale=1">'
+           f"<title>{html.escape(title)}</title><style>{_STYLE}</style></head>"
+           f"<body><h1>{html.escape(title)}</h1>{body}</body></html>")
+    return HTMLResponse(doc, status_code=status, headers={**PAGE_HEADERS, **(headers or {})})
+
+
+def render_login(csrf: str, client_name: str, *, error: str = "", sso: bool = False,
+                 status: int = 200, headers: Optional[dict] = None) -> HTMLResponse:
+    e = html.escape
+    err = f'<p class="err" role="alert">{e(error)}</p>' if error else ""
+    sso_link = '<p><a href="/login/sso">Se connecter avec le SSO</a></p>' if sso else ""
+    body = (f"<p>L'application <strong>{e(client_name)}</strong> demande l'accès à votre compte.</p>{err}"
+            '<form method="post" action="/login">'
+            f'<input type="hidden" name="csrf" value="{e(csrf)}">'
+            '<label for="username">Adresse e-mail</label>'
+            '<input id="username" name="username" type="text" autocomplete="username" required maxlength="255">'
+            '<label for="password">Mot de passe</label>'
+            '<input id="password" name="password" type="password" autocomplete="current-password" required maxlength="1024">'
+            f'<button type="submit">Se connecter</button></form>{sso_link}')
+    return _page("Connexion", body, status, headers)
+
+
+def render_consent(csrf: str, request: AuthorizationRequest,
+                   headers: Optional[dict] = None) -> HTMLResponse:
+    e = html.escape
+    items = "".join(
+        f'<li><label><input type="checkbox" name="scope" value="{e(s)}" checked> '
+        f"{e(SCOPE_LABELS_FR[s])}</label></li>"
+        for s in SUPPORTED_SCOPES if s in request.scopes)
+    body = (f"<p>L'application <strong>{e(request.client_name)}</strong> demande l'autorisation d'agir "
+            "en votre nom dans AI-HACCP. Décochez les droits que vous ne souhaitez pas accorder.</p>"
+            '<form method="post" action="/oauth/consent">'
+            f'<input type="hidden" name="csrf" value="{e(csrf)}">'
+            f"<ul>{items}</ul>"
+            '<button type="submit" name="decision" value="approve">Autoriser</button>'
+            '<button type="submit" name="decision" value="deny">Refuser</button></form>')
+    return _page("Autorisation", body, 200, headers)
+
+
+# ---- controller ----------------------------------------------------------
+
+def request_params(req: AuthorizationRequest) -> dict:
+    p = {"client_id": req.client_id, "redirect_uri": req.redirect_uri, "response_type": "code",
+         "scope": " ".join(req.scopes), "code_challenge": req.code_challenge,
+         "code_challenge_method": "S256"}
+    if req.state is not None:
+        p["state"] = req.state
+    if req.resource is not None:
+        p["resource"] = req.resource
+    return p
+
+
+class LoginController:
+    def __init__(self, service: OAuthService, settings: LoginSettings,
+                 sso_validator: Optional[identity.SsoValidator] = None,
+                 audit: Optional[AuditHook] = None, throttle: Optional[LoginThrottle] = None,
+                 clock=time.time):
+        self.service = service
+        self.settings = settings
+        self.signer = CookieSigner(settings.cookie_secret, clock)
+        self.throttle = throttle or LoginThrottle(service.engine, settings.limits)
+        self.audit = audit
+        if sso_validator is None and settings.sso_provider_url:
+            sso_validator = identity.http_sso_validator(settings.sso_provider_url)
+        self.sso_validator = sso_validator
+        self.sso_enabled = sso_validator is not None
+        self._secure = service.settings.public_base_url.startswith("https://")
+
+    # -- helpers --
+
+    def _record(self, action: str, **details) -> None:
+        if self.audit is None:
+            return
+        try:
+            self.audit(action, details)
+        except Exception:
+            log.exception("audit hook failed for %s", action)
+
+    def _state(self, request: Request) -> Optional[dict]:
+        state = self.signer.loads(request.cookies.get(COOKIE_NAME))
+        if state is None or not isinstance(state.get("p"), dict) or not state.get("csrf"):
+            return None
+        return state
+
+    def _cookie(self, response: Response, state: dict) -> Response:
+        response.set_cookie(COOKIE_NAME, self.signer.dumps(state), max_age=PENDING_TTL_SECONDS,
+                            path="/", httponly=True, samesite="lax", secure=self._secure)
+        return response
+
+    def _clear(self, response: Response) -> Response:
+        response.delete_cookie(COOKIE_NAME, path="/", httponly=True, samesite="lax",
+                               secure=self._secure)
+        return response
+
+    @staticmethod
+    def _csrf_ok(state: dict, form: dict) -> bool:
+        sent = form.get("csrf") or ""
+        return bool(sent) and hmac.compare_digest(sent.encode(), str(state["csrf"]).encode())
+
+    @staticmethod
+    def _expired() -> HTMLResponse:
+        return error_page("invalid_request")
+
+    def _client_name(self, state: dict) -> str:
+        try:
+            return self.service.validate_authorization_request(state["p"]).client_name
+        except Exception:
+            return "l'application"
+
+    def _redirect(self, request: Request, state: dict, location: str) -> Response:
+        return self._cookie(RedirectResponse(location, status_code=303, headers=NO_STORE), state)
+
+    # -- login (sync, run in a worker thread) --
+
+    def check_password(self, username: str, password: str, ip: str):
+        """Returns ('ok', UserIdentity), ('bad', None) or ('blocked', None)."""
+        if self.throttle.is_blocked(username, ip):
+            self._record("login_blocked", reason="throttled")
+            return "blocked", None
+        who = identity.authenticate_password(self.service.engine, username, password)
+        if who is None:
+            self.throttle.record_failure(username, ip)
+            self._record("login_failed", method="password")
+            return "bad", None
+        self._record("login_succeeded", method="password", user_id=who.user_id,
+                     organization_id=who.organization_id)
+        return "ok", who
+
+    def check_sso(self, sso_token: str, ip: str):
+        if self.sso_validator is None:
+            return "bad", None
+        if self.throttle.is_blocked(None, ip):
+            self._record("login_blocked", reason="throttled")
+            return "blocked", None
+        who = identity.authenticate_sso(self.service.engine, sso_token, self.sso_validator)
+        if who is None:
+            self.throttle.record_failure(None, ip)
+            self._record("login_failed", method="sso")
+            return "bad", None
+        self._record("login_succeeded", method="sso", user_id=who.user_id,
+                     organization_id=who.organization_id)
+        return "ok", who
+
+    # -- handlers --
+
+    def begin_login(self, request: Request, auth_request: AuthorizationRequest) -> Response:
+        state = {"p": request_params(auth_request), "csrf": secrets.token_urlsafe(24)}
+        return self._cookie(
+            RedirectResponse("/login", status_code=302, headers=NO_STORE), state)
+
+    def _login_done(self, request: Request, state: dict, who) -> Response:
+        state = {"p": state["p"], "csrf": secrets.token_urlsafe(24),
+                 "uid": who.user_id, "org": who.organization_id}
+        return self._redirect(request, state, "/oauth/consent")
+
+    async def login_get(self, request: Request) -> Response:
+        state = self._state(request)
+        if state is None:
+            return self._expired()
+        name = await run_in_threadpool(self._client_name, state)
+        return render_login(state["csrf"], name, sso=self.sso_enabled, headers=NO_STORE)
+
+    async def login_post(self, request: Request) -> Response:
+        state = self._state(request)
+        if state is None:
+            return self._expired()
+        try:
+            form = await _form(request)
+        except OAuthError:
+            return error_page("invalid_request")
+        if not self._csrf_ok(state, form):
+            return error_page("invalid_request", 403)
+        username = (form.get("username") or "")[:MAX_FIELD]
+        password = (form.get("password") or "")[:MAX_FIELD]
+        name = await run_in_threadpool(self._client_name, state)
+        if not username or not password:
+            return render_login(state["csrf"], name, error="Identifiants incorrects.",
+                                sso=self.sso_enabled, status=401, headers=NO_STORE)
+        outcome, who = await run_in_threadpool(
+            self.check_password, username, password, source_address(request))
+        if outcome == "ok":
+            return self._login_done(request, state, who)
+        if outcome == "blocked":
+            return render_login(
+                state["csrf"], name, sso=self.sso_enabled, status=429,
+                error="Trop de tentatives échouées. Réessayez plus tard.",
+                headers={**NO_STORE, "Retry-After": str(self.throttle.retry_after())})
+        return render_login(state["csrf"], name, error="Identifiants incorrects.",
+                            sso=self.sso_enabled, status=401, headers=NO_STORE)
+
+    async def sso_start(self, request: Request) -> Response:
+        state = self._state(request)
+        if state is None:
+            return self._expired()
+        if not self.sso_enabled or not self.settings.sso_provider_url:
+            return error_page("login_unavailable", 503)
+        nonce = secrets.token_urlsafe(24)
+        callback = self.service.settings.url("/login/sso/callback")
+        target = (self.settings.sso_provider_url.rstrip("/") + "/sso/auth?"
+                  + urlencode({"redirect_uri": callback, "state": nonce}))
+        state = {**state, "sso": nonce}
+        return self._cookie(RedirectResponse(target, status_code=302, headers=NO_STORE), state)
+
+    async def sso_callback(self, request: Request) -> Response:
+        state = self._state(request)
+        if state is None:
+            return self._expired()
+        nonce = state.pop("sso", None)
+        q = request.query_params
+        returned_state = q.get("state")
+        if not nonce or (returned_state is not None
+                         and not hmac.compare_digest(returned_state.encode(), nonce.encode())):
+            return error_page("invalid_request", 403)
+        token = (q.get("token") or q.get("sso_token") or q.get("code") or "")[:4096]
+        name = await run_in_threadpool(self._client_name, state)
+        if not token:
+            outcome, who = "bad", None
+        else:
+            outcome, who = await run_in_threadpool(self.check_sso, token, source_address(request))
+        if outcome == "ok":
+            return self._login_done(request, state, who)
+        status, message = ((429, "Trop de tentatives échouées. Réessayez plus tard.")
+                           if outcome == "blocked" else (401, "Connexion SSO refusée."))
+        return self._cookie(
+            render_login(state["csrf"], name, error=message, sso=self.sso_enabled,
+                         status=status, headers=NO_STORE), state)
+
+    def _authenticated(self, state: dict) -> bool:
+        return isinstance(state.get("uid"), int) and isinstance(state.get("org"), int)
+
+    async def consent_get(self, request: Request) -> Response:
+        state = self._state(request)
+        if state is None:
+            return self._expired()
+        if not self._authenticated(state):
+            return RedirectResponse("/login", status_code=303, headers=NO_STORE)
+        try:
+            auth_request = await run_in_threadpool(
+                self.service.validate_authorization_request, state["p"])
+        except (AuthorizationPageError, AuthorizationRedirectError):
+            return error_page("invalid_request")
+        return render_consent(state["csrf"], auth_request, headers=NO_STORE)
+
+    def decide(self, state: dict, approve: bool, chosen: list) -> tuple:
+        """Re-validate the pending request, then deny or approve it.
+
+        Returns the query parameters to send to the client's redirect URI, as
+        ``(redirect_uri, params)``. Approval narrows the scopes to the user's
+        choice and issues the code.
+        """
+        issuer = self.service.settings.issuer
+        req = self.service.validate_authorization_request(state["p"])
+        scopes = tuple(s for s in req.scopes if s in set(chosen))
+        if not approve or not scopes:
+            self._record("authorization_denied", client_id=req.client_id,
+                         user_id=state["uid"], organization_id=state["org"])
+            return req.redirect_uri, {
+                "error": "access_denied", "error_description": "the user denied the request",
+                "state": req.state, "iss": issuer}
+        code = self.service.issue_authorization_code(
+            dataclasses.replace(req, scopes=scopes),
+            user_id=state["uid"], organization_id=state["org"])
+        self._record("authorization_granted", client_id=req.client_id,
+                     scopes=list(scopes), user_id=state["uid"],
+                     organization_id=state["org"])
+        return req.redirect_uri, {"code": code, "state": req.state, "iss": issuer}
+
+    async def consent_post(self, request: Request) -> Response:
+        state = self._state(request)
+        if state is None:
+            return self._expired()
+        if not self._authenticated(state):
+            return error_page("invalid_request", 403)
+        raw = (await request.body()).decode("utf-8", errors="replace")
+        pairs = parse_qsl(raw, keep_blank_values=True)
+        form = {}
+        for k, v in pairs:
+            if k != "scope":
+                if k in form:
+                    return error_page("invalid_request")
+                form[k] = v
+        if not self._csrf_ok(state, form):
+            return error_page("invalid_request", 403)
+        chosen = [v for k, v in pairs if k == "scope"]
+        try:
+            uri, params = await run_in_threadpool(
+                self.decide, state, form.get("decision") == "approve", chosen)
+            response = _redirect_with(uri, params)
+        except AuthorizationRedirectError as exc:
+            response = _redirect_with(exc.redirect_uri, {
+                "error": exc.error, "error_description": exc.description,
+                "state": exc.state, "iss": self.service.settings.issuer})
+        except AuthorizationPageError as exc:
+            response = error_page(str(exc))
+        return self._clear(response)
+
+    def router(self) -> APIRouter:
+        r = APIRouter()
+        r.add_api_route("/login", self.login_get, methods=["GET"], include_in_schema=False)
+        r.add_api_route("/login", self.login_post, methods=["POST"], include_in_schema=False)
+        r.add_api_route("/login/sso", self.sso_start, methods=["GET"], include_in_schema=False)
+        r.add_api_route("/login/sso/callback", self.sso_callback, methods=["GET"],
+                        include_in_schema=False)
+        r.add_api_route("/oauth/consent", self.consent_get, methods=["GET"], include_in_schema=False)
+        r.add_api_route("/oauth/consent", self.consent_post, methods=["POST"], include_in_schema=False)
+        return r

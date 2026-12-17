@@ -1,0 +1,9 @@
+# Test dependencies (task 2.9). Install with:
+#   pip install -r tests/requirements.txt
+-r ../src/backend/requirements.txt
+pytest>=8.0
+hypothesis>=6.100
+pytest-cov>=5.0
+# PostgreSQL container for the migrated-database fixtures. Optional when
+# TEST_DATABASE_ADMIN_URL points at an existing server.
+testcontainers[postgres]>=4.0

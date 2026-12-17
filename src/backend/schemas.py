@@ -240,22 +240,27 @@ class ConfigurationResponse(BaseModel):
         from_attributes = True
 
 class UserTemperatureRangeCreate(BaseModel):
-    refrigerated_min: Optional[Decimal] = 0.0
-    refrigerated_max: Optional[Decimal] = 4.0
-    frozen_min: Optional[Decimal] = -25.0
-    frozen_max: Optional[Decimal] = -18.0
-    ambient_min: Optional[Decimal] = 15.0
-    ambient_max: Optional[Decimal] = 25.0
+    refrigerated_min: Optional[Decimal] = None
+    refrigerated_max: Optional[Decimal] = None
+    frozen_min: Optional[Decimal] = None
+    frozen_max: Optional[Decimal] = None
+    ambient_min: Optional[Decimal] = None
+    ambient_max: Optional[Decimal] = None
 
 class UserTemperatureRangeResponse(BaseModel):
     id: int
     user_id: int
-    refrigerated_min: Decimal
-    refrigerated_max: Decimal
-    frozen_min: Decimal
-    frozen_max: Decimal
-    ambient_min: Decimal
-    ambient_max: Decimal
+    refrigerated_min: Optional[Decimal] = None
+    refrigerated_max: Optional[Decimal] = None
+    frozen_min: Optional[Decimal] = None
+    frozen_max: Optional[Decimal] = None
+    ambient_min: Optional[Decimal] = None
+    ambient_max: Optional[Decimal] = None
+    refrigerated_unconfirmed: bool = False
+    frozen_unconfirmed: bool = False
+    ambient_unconfirmed: bool = False
+    confirmed_by: Optional[int] = None
+    confirmed_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
 

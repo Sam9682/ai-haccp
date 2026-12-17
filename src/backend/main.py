@@ -1,7 +1,10 @@
 from fastapi import FastAPI, Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
+from types import SimpleNamespace
 from typing import List, Optional
 import os
 import time
@@ -9,7 +12,16 @@ from datetime import datetime, timedelta
 from jose import JWTError, jwt
 from passlib.context import CryptContext
 
-from database import get_db, engine, init_database
+from database import get_db as legacy_get_db, engine, init_database
+from services.errors import ServiceError
+from services.policy import evaluate_range
+from rest_tenant import (
+    anonymous_session,
+    is_governed_mutation_error,
+    single_establishment_id,
+    tenant_mode,
+    tenant_session,
+)
 from models import User, Organization, UsageLog, TemperatureLog, Product, Supplier, CleaningPlan, RoomCleaning, MaterialReception, Configuration, Incident, BatchTracking, CleaningRecord, UserTemperatureRange
 from schemas import *
 
@@ -25,9 +37,13 @@ except ImportError:
 # Initialize database on startup
 @app.on_event("startup")
 async def startup_event():
+    if tenant_mode():
+        # Req 2.4: refuse to start when the REST role is a superuser, has BYPASSRLS or owns tables.
+        from services.uow import check_role_safety
+        check_role_safety()
     init_database()
-    # Ensure admin user exists
-    db = next(get_db())
+    # Ensure admin user exists (bootstrap path: DATABASE_URL, no tenant context)
+    db = next(legacy_get_db())
     try:
         ensure_admin_user(db)
         print("Admin user ensured")
@@ -68,6 +84,72 @@ async def options_handler(request: Request, path: str):
             "Access-Control-Allow-Credentials": "true",
         }
     )
+
+def _token_identity(request: Request):
+    """(user_id, organization_id) from a valid bearer token, else None."""
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        return None
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        return int(payload["sub"]), int(payload["org"])
+    except (JWTError, KeyError, TypeError, ValueError):
+        return None
+
+
+def get_db(request: Request):
+    """Database session for one REST request.
+
+    With DATABASE_URL_APP configured, the session runs as the application role under
+    row-level security, in the tenant context of the user in the JWT (`unit_of_work`).
+    A request without a usable token gets a session with no tenant context, which sees
+    no tenant rows. Without DATABASE_URL_APP (SQLite, local runs) this is the legacy session.
+    """
+    if not tenant_mode():
+        yield from legacy_get_db()
+        return
+    identity = _token_identity(request)
+    scope = anonymous_session() if identity is None else tenant_session(*identity)
+    try:
+        with scope as session:
+            yield session
+    except ServiceError as exc:
+        raise HTTPException(status_code=503, detail="Database unavailable") from exc
+
+
+def get_bootstrap_db(request: Request):
+    """Session for the unauthenticated bootstrap endpoints (create organization or user, SSO).
+
+    They have no tenant yet, so they use the legacy DATABASE_URL connection.
+    """
+    yield from legacy_get_db()
+
+
+def _log_usage_for(db: Session, user, action: str, execution_time: float):
+    """Usage logging for login endpoints, which run before a tenant context exists."""
+    if tenant_mode():
+        with tenant_session(user.id, user.organization_id) as tenant_db:
+            log_usage(tenant_db, user.id, user.organization_id, action, execution_time=execution_time)
+    else:
+        log_usage(db, user.id, user.organization_id, action, execution_time=execution_time)
+
+
+def _commit_or_conflict(db: Session):
+    """Commit a legacy PUT or DELETE. A governed row is append-only: answer 409 (Req 18.6).
+
+    Any other database error is raised unchanged, and legacy rows behave as before.
+    """
+    try:
+        db.commit()
+    except DBAPIError as exc:
+        db.rollback()
+        if is_governed_mutation_error(exc):
+            raise HTTPException(
+                status_code=409,
+                detail="This record is governed and append-only. Use a correction instead.",
+            ) from exc
+        raise
+
 
 def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security), db: Session = Depends(get_db)):
     try:
@@ -116,14 +198,21 @@ def ensure_admin_user(db: Session):
 async def login(credentials: UserLogin, db: Session = Depends(get_db)):
     start_time = time.time()
     
-    # Ensure admin user exists
-    ensure_admin_user(db)
-    
-    # Handle both email and username login
-    user = db.query(User).filter(
-        (User.email == credentials.email) | 
-        (User.email == "admin@ai-automorph.com" and credentials.email.lower() == "admin")
-    ).first()
+    if tenant_mode():
+        # No tenant yet: look the user up through the SECURITY DEFINER function.
+        row = db.execute(
+            text("SELECT * FROM auth_find_user(:u)"), {"u": credentials.email}
+        ).mappings().first()
+        user = SimpleNamespace(**row) if row else None
+    else:
+        # Ensure admin user exists
+        ensure_admin_user(db)
+
+        # Handle both email and username login
+        user = db.query(User).filter(
+            (User.email == credentials.email) | 
+            (User.email == "admin@ai-automorph.com" and credentials.email.lower() == "admin")
+        ).first()
     if not user:
         raise HTTPException(status_code=401, detail="Invalid credentials")
     
@@ -142,12 +231,13 @@ async def login(credentials: UserLogin, db: Session = Depends(get_db)):
         raise HTTPException(status_code=401, detail="Invalid credentials")
     
     access_token = jwt.encode(
-        {"sub": str(user.id), "exp": datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)},
+        {"sub": str(user.id), "org": user.organization_id,
+         "exp": datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)},
         SECRET_KEY, algorithm=ALGORITHM
     )
     
     execution_time = time.time() - start_time
-    log_usage(db, user.id, user.organization_id, "login", execution_time=execution_time)
+    _log_usage_for(db, user, "login", execution_time)
     return {
         "access_token": access_token, 
         "token_type": "bearer", 
@@ -162,7 +252,7 @@ async def login(credentials: UserLogin, db: Session = Depends(get_db)):
     }
 
 @app.post("/auth/sso")
-async def sso_login(sso_data: dict, db: Session = Depends(get_db)):
+async def sso_login(sso_data: dict, db: Session = Depends(get_bootstrap_db)):
     """SSO authentication endpoint"""
     start_time = time.time()
     print(f"SSO login attempt with data: {sso_data}")
@@ -215,12 +305,13 @@ async def sso_login(sso_data: dict, db: Session = Depends(get_db)):
     
     # Generate JWT token
     access_token = jwt.encode(
-        {"sub": str(user.id), "exp": datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)},
+        {"sub": str(user.id), "org": user.organization_id,
+         "exp": datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)},
         SECRET_KEY, algorithm=ALGORITHM
     )
     
     execution_time = time.time() - start_time
-    log_usage(db, user.id, user.organization_id, "sso_login", execution_time=execution_time)
+    _log_usage_for(db, user, "sso_login", execution_time)
     
     result = {
         "access_token": access_token,
@@ -239,7 +330,7 @@ async def sso_login(sso_data: dict, db: Session = Depends(get_db)):
     return result
 
 @app.post("/organizations", response_model=OrganizationResponse)
-async def create_organization(org: OrganizationCreate, db: Session = Depends(get_db)):
+async def create_organization(org: OrganizationCreate, db: Session = Depends(get_bootstrap_db)):
     db_org = Organization(**org.dict())
     db.add(db_org)
     db.commit()
@@ -247,7 +338,7 @@ async def create_organization(org: OrganizationCreate, db: Session = Depends(get
     return db_org
 
 @app.post("/users", response_model=UserResponse)
-async def create_user(user: UserCreate, db: Session = Depends(get_db)):
+async def create_user(user: UserCreate, db: Session = Depends(get_bootstrap_db)):
     hashed_password = pwd_context.hash(user.password)
     db_user = User(
         email=user.email,
@@ -261,6 +352,28 @@ async def create_user(user: UserCreate, db: Session = Depends(get_db)):
     db.refresh(db_user)
     return db_user
 
+_RANGE_CATEGORIES = ("refrigerated", "frozen", "ambient")
+
+
+def _compute_is_within_limits(db: Session, user, temp_log) -> Optional[bool]:
+    """Compliance of a reading against the caller's confirmed legacy range (Req 9.5, 9.6, 14.5).
+
+    The category is the one named in `equipment_id` or `location`. The result is None
+    (NULL) unless that category is confirmed and has both limits. No limit is hardcoded.
+    """
+    haystack = " ".join(filter(None, [temp_log.equipment_id, temp_log.location])).lower()
+    category = next((c for c in _RANGE_CATEGORIES if c in haystack), None)
+    if category is None:
+        return None
+    row = db.query(UserTemperatureRange).filter(UserTemperatureRange.user_id == user.id).first()
+    if row is None or getattr(row, f"{category}_unconfirmed"):
+        return None
+    lo, hi = getattr(row, f"{category}_min"), getattr(row, f"{category}_max")
+    if lo is None or hi is None:
+        return None
+    return evaluate_range(temp_log.temperature, lo, hi).compliant
+
+
 @app.post("/temperature-logs", response_model=TemperatureLogResponse)
 async def create_temperature_log(
     temp_log: TemperatureLogCreate,
@@ -271,8 +384,9 @@ async def create_temperature_log(
     
     db_log = TemperatureLog(
         organization_id=current_user.organization_id,
+        establishment_id=single_establishment_id(db),
         recorded_by=current_user.id,
-        **temp_log.dict()
+        **{**temp_log.dict(), "is_within_limits": _compute_is_within_limits(db, current_user, temp_log)}
     )
     db.add(db_log)
     db.commit()
@@ -329,10 +443,11 @@ async def update_temperature_log(
     if not db_log:
         raise HTTPException(status_code=404, detail="Temperature log not found")
     
-    for field, value in temp_log.dict().items():
+    values = {**temp_log.dict(), "is_within_limits": _compute_is_within_limits(db, current_user, temp_log)}
+    for field, value in values.items():
         setattr(db_log, field, value)
     
-    db.commit()
+    _commit_or_conflict(db)
     db.refresh(db_log)
     
     execution_time = time.time() - start_time
@@ -356,7 +471,7 @@ async def delete_temperature_log(
         raise HTTPException(status_code=404, detail="Temperature log not found")
     
     db.delete(db_log)
-    db.commit()
+    _commit_or_conflict(db)
     
     execution_time = time.time() - start_time
     log_usage(db, current_user.id, current_user.organization_id, "temperature_log_delete", execution_time=execution_time)
@@ -585,7 +700,7 @@ async def help_page():
             },
             {
                 "title": "Temperature Monitoring",
-                "content": "Log temperatures for food safety compliance. Safe ranges: 0-4°C (fridge), -18 to -15°C (freezer)"
+                "content": "Log temperatures for food safety compliance. Compliance is evaluated only against limits you have set and confirmed (see GET /temperature-ranges)."
             },
             {
                 "title": "AI Assistant",
@@ -833,6 +948,42 @@ async def update_temperature_ranges(
     log_usage(db, current_user.id, current_user.organization_id, "config_update", execution_time=execution_time)
     return user_ranges
 
+class TemperatureRangeConfirm(BaseModel):
+    categories: Optional[List[str]] = None  # default: every category
+
+
+@app.post("/temperature-ranges/confirm", response_model=UserTemperatureRangeResponse)
+async def confirm_temperature_ranges(
+    body: Optional[TemperatureRangeConfirm] = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Confirm the caller's temperature ranges. Manager and Client_Admin only (Req 9.9)."""
+    from migrations.role_mapping import map_role
+    if map_role(current_user.role) not in ("manager", "client_admin"):
+        raise HTTPException(status_code=403, detail="Manager or Client_Admin access required")
+    start_time = time.time()
+    categories = (body.categories if body and body.categories else list(_RANGE_CATEGORIES))
+    bad = [c for c in categories if c not in _RANGE_CATEGORIES]
+    if bad:
+        raise HTTPException(status_code=422, detail=f"Unknown categories: {', '.join(bad)}")
+    user_ranges = db.query(UserTemperatureRange).filter(
+        UserTemperatureRange.user_id == current_user.id
+    ).first()
+    if user_ranges is None:
+        raise HTTPException(status_code=404, detail="No temperature ranges to confirm")
+    for c in categories:
+        if getattr(user_ranges, f"{c}_min") is None and getattr(user_ranges, f"{c}_max") is None:
+            continue  # nothing to confirm without limits
+        setattr(user_ranges, f"{c}_unconfirmed", False)
+    user_ranges.confirmed_by = current_user.id
+    user_ranges.confirmed_at = datetime.utcnow()
+    db.commit()
+    db.refresh(user_ranges)
+    log_usage(db, current_user.id, current_user.organization_id, "config_update",
+              execution_time=time.time() - start_time)
+    return user_ranges
+
 # Incident Management
 @app.post("/incidents", response_model=IncidentResponse)
 async def create_incident(
@@ -844,6 +995,7 @@ async def create_incident(
     
     db_incident = Incident(
         organization_id=current_user.organization_id,
+        establishment_id=single_establishment_id(db),
         reported_by=current_user.id,
         **incident.dict()
     )
@@ -917,6 +1069,7 @@ async def create_cleaning_record(
     
     db_record = CleaningRecord(
         organization_id=current_user.organization_id,
+        establishment_id=single_establishment_id(db),
         performed_by=current_user.id,
         **record.dict()
     )

@@ -11,7 +11,53 @@ AI-HACCP is a serverless Food Safety Management Platform that automates HACCP co
 - Multi-tenant architecture
 - Automated cost tracking and reporting
 
+## Remote MCP service (ChatGPT)
+
+The platform includes a remote MCP server that lets an operator record temperatures, cleaning, and incidents in natural language from ChatGPT (web and, once validated, Android). It exposes 22 tools over HTTPS, authenticates users with OAuth 2.1, and derives the tenant and operator only from the access token. PostgreSQL row-level security isolates tenants. Writes are idempotent, and the audit log is hash-chained.
+
+The server never supplies temperature limits. Limits come only from thresholds the user entered and confirmed.
+
+### Documentation
+
+| Document | Content |
+|----------|---------|
+| [docs/architecture.md](docs/architecture.md) | Topology, code layout, tenant context and RLS, OAuth flow, idempotency, audit hash chain |
+| [docs/mcp-tools.md](docs/mcp-tools.md) | Reference for the 22 tools: scopes, Roles, inputs, outputs, error codes |
+| [docs/chatgpt-instructions.md](docs/chatgpt-instructions.md) | Instructions and rules for the ChatGPT assistant |
+| [docs/chatgpt-setup.md](docs/chatgpt-setup.md) | Add the connector, sign in, approve scopes, revoke access, Android status |
+| [docs/deployment.md](docs/deployment.md) | Services, secrets, database roles, backups, restore drill, sizing, targets |
+
+Configuration variables are documented in [.env.example](.env.example).
+
+### Run and test
+
+```bash
+docker compose up -d                      # MCP stack (nginx, mcp-server, auth, api, postgres, migrate, backup)
+docker compose --profile frontend up -d   # same, plus the legacy React frontend
+make acceptance                           # acceptance suite T01-T24, REST regression, coverage
+```
+
+`make acceptance` needs Docker or `TEST_DATABASE_ADMIN_URL`. The legacy frontend only starts with the `frontend` Compose profile. The legacy REST API (service `api`) and the legacy stdio MCP server are unchanged.
+
+### Android compatibility
+
+Android compatibility is not claimed. It stays unconfirmed until the feasibility gate in [docs/feasibility/android-gate.md](docs/feasibility/android-gate.md) passes with a real end-to-end write.
+
+### Shared submodule
+
+The repository includes the `shared` Git submodule.
+
+- Source: https://github.com/Sam9682/ai-swautomorph--shared.git
+- Pinned commit: `a93854110a14212ac294b12e3abe5d46391fdee5`
+- Its contents have not been audited. The new remote MCP code does not import from it. See [docs/feasibility/audit.md](docs/feasibility/audit.md).
+
+### Regulatory compliance
+
+Technical compliance does not establish regulatory compliance. Regulatory compliance of your HACCP plan and records must be validated independently, for example by your food safety authority or a qualified auditor.
+
 ## Installation & Configuration
+
+The sections below describe the legacy web interface, REST API, and stdio MCP setup. For the remote MCP service, see [docs/deployment.md](docs/deployment.md).
 
 ### Prerequisites Check
 ```bash

@@ -1,0 +1,81 @@
+# Remote MCP stack: one code base and one dependency layer, two runtime targets.
+#
+#   docker build -f Dockerfile.remote --target mcp-server -t ai-haccp-mcp-server .
+#   docker build -f Dockerfile.remote --target auth       -t ai-haccp-auth .
+#   docker build -f Dockerfile.remote --target migrate    -t ai-haccp-migrate .
+#
+# Build context is src/backend. The legacy `Dockerfile` (service `api`) is unchanged
+# and keeps mcp==1.0.0 for the stdio server; this file uses remote_mcp/requirements.txt.
+# Each container runs ONE worker; scale with replicas (prometheus_client stays simple).
+
+FROM python:3.11-slim AS base
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PYTHONPATH=/app
+
+WORKDIR /app
+
+# libpq runtime for psycopg2; build tools are installed and removed in the same layer.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libpq5 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Third-party packages imported by oauth/, remote_mcp/, services/, database.py and
+# pricing_utils.py that remote_mcp/requirements.txt does not list. The legacy
+# requirements.txt is not used because it pins mcp==1.0.0.
+COPY remote_mcp/requirements.txt /tmp/remote_mcp_requirements.txt
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc libpq-dev \
+    && pip install --upgrade pip \
+    && pip install \
+        "fastapi" \
+        "uvicorn" \
+        "sqlalchemy>=2,<3" \
+        "alembic" \
+        "psycopg2-binary" \
+        "PyJWT" \
+        "cryptography" \
+        "jsonschema" \
+        "passlib[bcrypt]" \
+        "bcrypt<5" \
+        "python-multipart" \
+        "pyyaml" \
+        "pydantic[email]" \
+    && pip install -r /tmp/remote_mcp_requirements.txt \
+    && apt-get purge -y --auto-remove gcc libpq-dev \
+    && rm -rf /var/lib/apt/lists/* /tmp/remote_mcp_requirements.txt
+
+# Unprivileged user. The app writes nothing to /app.
+RUN useradd --system --uid 10001 --no-create-home haccp
+
+COPY --chown=haccp:haccp database.py models.py pricing_utils.py pricing_config.yaml ./
+COPY --chown=haccp:haccp services ./services
+COPY --chown=haccp:haccp oauth ./oauth
+COPY --chown=haccp:haccp remote_mcp ./remote_mcp
+COPY --chown=haccp:haccp migrations ./migrations
+
+
+# --- one-shot migration job (runs as haccp_owner via DATABASE_URL_OWNER from compose) ---
+FROM base AS migrate
+USER haccp
+CMD ["alembic", "-c", "migrations/alembic.ini", "upgrade", "head"]
+
+
+# --- remote MCP server (internal port 8001, role haccp_app) ---
+FROM base AS mcp-server
+USER haccp
+EXPOSE 8001
+HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 \
+    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=2).status == 200 else 1)"
+CMD ["uvicorn", "remote_mcp.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8001", "--workers", "1", "--proxy-headers"]
+
+
+# --- OAuth authorization server (internal port 8002, role haccp_auth) ---
+FROM base AS auth
+USER haccp
+EXPOSE 8002
+HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 \
+    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8002/healthz', timeout=2).status == 200 else 1)"
+CMD ["uvicorn", "oauth.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8002", "--workers", "1", "--proxy-headers"]

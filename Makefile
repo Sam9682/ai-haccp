@@ -1,6 +1,6 @@
 # AI-HACCP Platform Makefile
 
-.PHONY: help dev prod stop clean logs test
+.PHONY: help dev prod stop clean logs test check-static acceptance
 
 help: ## Show this help message
 	@echo "AI-HACCP Platform Commands:"
@@ -65,3 +65,8 @@ setup: ## Initial setup with demo data
 	sleep 10
 	docker-compose up -d api
 	@echo "✅ Setup complete! Demo login: admin@ai-automorph.com / password"
+check-static: ## Static checks: no shared imports, no numeric thresholds
+	bash scripts/check_no_shared_imports.sh
+	python3 scripts/check_no_thresholds.py
+acceptance: ## Acceptance suite T01-T24, REST regression, coverage (needs Docker or TEST_DATABASE_ADMIN_URL)
+	bash scripts/acceptance.sh

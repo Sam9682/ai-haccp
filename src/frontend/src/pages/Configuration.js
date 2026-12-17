@@ -117,18 +117,31 @@ export default function Configuration() {
                   frozen_max: 'Frozen Max',
                   ambient_min: 'Ambient Min',
                   ambient_max: 'Ambient Max'
-                }).map(([key, label]) => (
-                  <Grid item xs={12} sm={6} md={4} key={key}>
-                    <Box display="flex" alignItems="center" gap={1}>
-                      <Typography variant="body2" sx={{ minWidth: 120, fontWeight: 'bold' }}>
-                        {label}:
-                      </Typography>
-                      <Typography variant="body2">
-                        {tempRanges[key] || 'N/A'}°C
-                      </Typography>
-                    </Box>
-                  </Grid>
-                ))}
+                }).map(([key, label]) => {
+                  const value = tempRanges[key];
+                  const category = key.split('_')[0];
+                  const unconfirmed = tempRanges[`${category}_unconfirmed`] !== false;
+                  return (
+                    <Grid item xs={12} sm={6} md={4} key={key}>
+                      <Box display="flex" alignItems="center" gap={1}>
+                        <Typography variant="body2" sx={{ minWidth: 120, fontWeight: 'bold' }}>
+                          {label}:
+                        </Typography>
+                        <Typography variant="body2">
+                          {value == null ? 'Not configured' : `${value}°C`}
+                        </Typography>
+                        {value != null && (
+                          <Typography
+                            variant="caption"
+                            color={unconfirmed ? 'warning.main' : 'success.main'}
+                          >
+                            {unconfirmed ? '(unconfirmed)' : '(confirmed)'}
+                          </Typography>
+                        )}
+                      </Box>
+                    </Grid>
+                  );
+                })}
               </Grid>
               
               <Box sx={{ mt: 2 }}>

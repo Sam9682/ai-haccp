@@ -1,12 +1,141 @@
-version: '3.8'
+# AI-HACCP stack (task 12.2, Req 24.8, 24.11, 24.12, 24.13, 2.4).
+#
+#   docker compose up                    nginx, mcp-server, auth, api, postgres, backup, migrate
+#   docker compose --profile frontend up same, plus the legacy React frontend
+#
+# Each service connects with its own database role:
+#   migrate -> haccp_owner, mcp-server and api -> haccp_app, auth -> haccp_auth.
+# Roles are created on first start of an empty postgres volume by
+# scripts/db/initdb-roles.sh. Required variables are listed in .env.example.
+# Tasks 12.3 (nginx.conf) and 12.4 (WAL-G postgres image, backup scripts) refine
+# the nginx configuration and the postgres and backup services defined here.
+x-db-name: &db_name ${POSTGRES_DB:-haccp}
+# WAL-G settings shared by postgres (wal-push) and backup (backup-push, delete). Task 12.4, Req 25.
+# BACKUP_STORAGE_URL is an off-host S3-compatible location, e.g. s3://bucket/haccp.
+# WALG_LIBSODIUM_KEY is 64 hex characters (32 bytes); it encrypts archives and base backups.
+x-walg-env: &walg_env
+  WALG_S3_PREFIX: ${BACKUP_STORAGE_URL:?set BACKUP_STORAGE_URL (off-host S3-compatible location)}
+  WALG_LIBSODIUM_KEY: ${WALG_LIBSODIUM_KEY:?set WALG_LIBSODIUM_KEY (64 hex characters)}
+  WALG_LIBSODIUM_KEY_TRANSFORM: hex
+  AWS_ACCESS_KEY_ID: ${BACKUP_ACCESS_KEY_ID:-}
+  AWS_SECRET_ACCESS_KEY: ${BACKUP_SECRET_ACCESS_KEY:-}
+  AWS_ENDPOINT: ${BACKUP_ENDPOINT:-}
+  AWS_REGION: ${BACKUP_REGION:-us-east-1}
+  AWS_S3_FORCE_PATH_STYLE: ${BACKUP_S3_FORCE_PATH_STYLE:-false}
 
 services:
-  backend:
-    build: 
+  postgres:
+    build:
+      context: ./docker/postgres
+      dockerfile: Dockerfile
+    image: ai-haccp-postgres-walg:16
+    # Continuous WAL archiving to off-host storage (Req 25.2, 25.3). archive_timeout=60
+    # forces a segment switch every minute, which bounds the loss window.
+    command:
+      - postgres
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_command=wal-g wal-push "%p"
+      - -c
+      - archive_timeout=60
+    environment:
+      <<: *walg_env
+      POSTGRES_USER: ${POSTGRES_ADMIN_USER:-haccp_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?set POSTGRES_ADMIN_PASSWORD}
+      POSTGRES_DB: *db_name
+      HACCP_OWNER_PASSWORD: ${HACCP_OWNER_PASSWORD:?set HACCP_OWNER_PASSWORD}
+      HACCP_APP_PASSWORD: ${HACCP_APP_PASSWORD:?set HACCP_APP_PASSWORD}
+      HACCP_AUTH_PASSWORD: ${HACCP_AUTH_PASSWORD:?set HACCP_AUTH_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./scripts/db/provision_roles.sql:/provision/provision_roles.sql:ro
+      - ./scripts/db/initdb-roles.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: always
+    # No published port. db-network is private; backup-egress gives outbound-only access
+    # to the backup storage for wal-push.
+    networks:
+      - db-network
+      - backup-egress
+
+  migrate:
+    build:
+      context: ./src/backend
+      dockerfile: Dockerfile.remote
+      target: migrate
+    environment:
+      DATABASE_URL_OWNER: postgresql://haccp_owner:${HACCP_OWNER_PASSWORD}@postgres:5432/${POSTGRES_DB:-haccp}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    networks:
+      - db-network
+
+  mcp-server:
+    build:
+      context: ./src/backend
+      dockerfile: Dockerfile.remote
+      target: mcp-server
+    environment:
+      DATABASE_URL_APP: postgresql://haccp_app:${HACCP_APP_PASSWORD}@postgres:5432/${POSTGRES_DB:-haccp}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL}
+      OAUTH_SIGNING_KEYS: ${OAUTH_SIGNING_KEYS:?set OAUTH_SIGNING_KEYS}
+      OAUTH_ACCESS_TOKEN_TTL_SECONDS: ${OAUTH_ACCESS_TOKEN_TTL_SECONDS:-}
+      MCP_RATE_LIMIT_PER_MINUTE: ${MCP_RATE_LIMIT_PER_MINUTE:-}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      METRICS_TOKEN: ${METRICS_TOKEN:?set METRICS_TOKEN}
+      AUDIT_HASH_CHAIN: ${AUDIT_HASH_CHAIN:-}
+      EXPORT_INLINE_MAX_BYTES: ${EXPORT_INLINE_MAX_BYTES:-}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: always
+    networks:
+      - haccp-network
+      - db-network
+
+  auth:
+    build:
+      context: ./src/backend
+      dockerfile: Dockerfile.remote
+      target: auth
+    environment:
+      DATABASE_URL_AUTH: postgresql://haccp_auth:${HACCP_AUTH_PASSWORD}@postgres:5432/${POSTGRES_DB:-haccp}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL}
+      OAUTH_SIGNING_KEYS: ${OAUTH_SIGNING_KEYS:?set OAUTH_SIGNING_KEYS}
+      OAUTH_COOKIE_SECRET: ${OAUTH_COOKIE_SECRET:?set OAUTH_COOKIE_SECRET}
+      OAUTH_ACCESS_TOKEN_TTL_SECONDS: ${OAUTH_ACCESS_TOKEN_TTL_SECONDS:-}
+      OAUTH_REFRESH_TOKEN_TTL_DAYS: ${OAUTH_REFRESH_TOKEN_TTL_DAYS:-}
+      OAUTH_AUTH_CODE_TTL_SECONDS: ${OAUTH_AUTH_CODE_TTL_SECONDS:-}
+      OAUTH_PREREGISTERED_CLIENTS: ${OAUTH_PREREGISTERED_CLIENTS:-}
+      OAUTH_DCR_ENABLED: ${OAUTH_DCR_ENABLED:-}
+      LOGIN_MAX_FAILURES_PER_ACCOUNT: ${LOGIN_MAX_FAILURES_PER_ACCOUNT:-}
+      LOGIN_MAX_FAILURES_PER_IP: ${LOGIN_MAX_FAILURES_PER_IP:-}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      SSO_PROVIDER_URL: ${SSO_PROVIDER_URL:-}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: always
+    networks:
+      - haccp-network
+      - db-network
+
+  # Legacy REST API (src/backend/Dockerfile, gunicorn on 9001, previously named "backend").
+  # No published port: nginx reaches it as api:9001.
+  api:
+    build:
       context: ./src/backend
       dockerfile: Dockerfile
     environment:
-      DATABASE_URL: sqlite:///./data/ai_haccp.db
+      DATABASE_URL: postgresql://haccp_app:${HACCP_APP_PASSWORD}@postgres:5432/${POSTGRES_DB:-haccp}
+      DATABASE_URL_APP: postgresql://haccp_app:${HACCP_APP_PASSWORD}@postgres:5432/${POSTGRES_DB:-haccp}
       JWT_SECRET: ${JWT_SECRET}
       PYTHONPATH: /app
       FLASK_ENV: production
@@ -18,13 +147,70 @@ services:
     volumes:
       - uploads:/app/uploads
       - data:/app/data
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     restart: always
     networks:
       - haccp-network
-    ports:
-      - "${HTTP_PORT:-9001}:9001"
+      - db-network
     container_name: ai-haccp-backend-${USER_ID:-1}-${HTTP_PORT:-9001}
+
+  # Daily full backup, retention and restore drill (task 12.4, Req 25.1, 25.5, 25.7).
+  # Same image as postgres (WAL-G included). Mounts the data volume read-only and reaches
+  # postgres over db-network. Scripts: scripts/backup/.
+  backup:
+    build:
+      context: ./docker/postgres
+      dockerfile: Dockerfile
+    image: ai-haccp-postgres-walg:16
+    entrypoint: ["/scripts/backup-scheduler.sh"]
+    user: postgres
+    environment:
+      <<: *walg_env
+      BACKUP_RETENTION_FULL: ${BACKUP_RETENTION_FULL:-7}
+      BACKUP_HOUR_UTC: ${BACKUP_HOUR_UTC:-02}
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_ADMIN_USER:-haccp_admin}
+      PGPASSWORD: ${POSTGRES_ADMIN_PASSWORD:?set POSTGRES_ADMIN_PASSWORD}
+      PGDATABASE: *db_name
+      PGDATA: /var/lib/postgresql/data
+    volumes:
+      - pgdata:/var/lib/postgresql/data:ro
+      - ./scripts/backup:/scripts:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: always
+    networks:
+      - db-network
+      - backup-egress
+
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "${HTTP_REDIRECT_PORT:-80}:80"
+      - "${HTTPS_PORT:-9000}:443"
+    volumes:
+      - ./conf/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./ssl:/etc/nginx/ssl:ro
+      - uploads:/var/www/uploads:ro
+    depends_on:
+      mcp-server:
+        condition: service_healthy
+      auth:
+        condition: service_healthy
+      api:
+        condition: service_started
+    restart: always
+    networks:
+      - haccp-network
+    container_name: ai-haccp-nginx-${USER_ID:-1}-${HTTPS_PORT:-9000}
+
+  # Optional: only started with `--profile frontend`. Behavior unchanged (same build,
+  # same published port, proxied API under /api).
   frontend:
+    profiles: ["frontend"]
     build:
       context: ./src/frontend
       dockerfile: Dockerfile
@@ -35,7 +221,7 @@ services:
       REACT_APP_API_URL: /api
       REACT_APP_HTTP_PORT2: ${HTTP_PORT2:-9002}
     depends_on:
-      - backend
+      - api
     restart: always
     networks:
       - haccp-network
@@ -43,39 +229,18 @@ services:
       - "${HTTP_PORT2:-9002}:9002"
     container_name: ai-haccp-frontend-${USER_ID:-1}-${HTTP_PORT2:-9002}
 
-  nginx:
-    image: nginx:alpine
-    ports:
-      - "${HTTPS_PORT:-9000}:443"
-    volumes:
-      - ./conf/nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./ssl:/etc/nginx/ssl:ro
-      - uploads:/var/www/uploads:ro
-    depends_on:
-      - backend
-      - frontend
-    restart: always
-    networks:
-      - haccp-network
-    container_name: ai-haccp-nginx-${USER_ID:-1}-${HTTPS_PORT:-9000}
-
-  # mcp-server:
-  #   build: ./src/backend
-  #   command: python mcp_server.py
-  #   environment:
-  #     DATABASE_URL: sqlite:///./data/ai_haccp.db
-  #     PYTHONPATH: /app
-  #   volumes:
-  #     - data:/app/data
-  #   restart: always
-  #   networks:
-  #     - haccp-network
-  #   container_name: ai-haccp-mcp-${USER_ID:-0}-${HTTPS_PORT:-6000}
-
 volumes:
   uploads:
   data:
+  pgdata:
 
 networks:
   haccp-network:
     driver: bridge
+  # Outbound access to the off-host backup storage, for postgres and backup only. No published ports.
+  backup-egress:
+    driver: bridge
+  # Private: no external connectivity, so postgres is unreachable from outside.
+  db-network:
+    driver: bridge
+    internal: true

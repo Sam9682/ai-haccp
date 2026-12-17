@@ -33,14 +33,17 @@ export default function TemperatureLogs() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [editingLog, setEditingLog] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [tempRange, setTempRange] = useState({ min: -18, max: 4 });
+  const [tempRange, setTempRange] = useState({ min: null, max: null, unconfirmed: true });
   const [tempSettings, setTempSettings] = useState({
-    refrigerated_min: -18,
-    refrigerated_max: 4,
-    frozen_min: -25,
-    frozen_max: -18,
-    ambient_min: 15,
-    ambient_max: 25
+    refrigerated_min: null,
+    refrigerated_max: null,
+    frozen_min: null,
+    frozen_max: null,
+    ambient_min: null,
+    ambient_max: null,
+    refrigerated_unconfirmed: true,
+    frozen_unconfirmed: true,
+    ambient_unconfirmed: true
   });
   
   console.log('TemperatureLogs component rendered, open:', open);
@@ -78,7 +81,8 @@ export default function TemperatureLogs() {
       setTempSettings(response.data);
       setTempRange({
         min: response.data.refrigerated_min,
-        max: response.data.refrigerated_max
+        max: response.data.refrigerated_max,
+        unconfirmed: response.data.refrigerated_unconfirmed !== false
       });
     } catch (error) {
       console.error('Error fetching temperature ranges:', error);
@@ -134,14 +138,15 @@ export default function TemperatureLogs() {
     }
   };
 
+  // Empty input means "not configured" (null), never a silent default.
+  const parseLimit = (v) => (v === '' || Number.isNaN(parseFloat(v)) ? null : parseFloat(v));
+
   const handleSettingsSubmit = async (e) => {
     e.preventDefault();
     try {
       await api.put('/temperature-ranges', tempSettings);
-      setTempRange({
-        min: tempSettings.refrigerated_min,
-        max: tempSettings.refrigerated_max
-      });
+      // Refresh from the server so the confirmation status shown is the stored one.
+      await fetchTempRanges();
       setSettingsOpen(false);
     } catch (error) {
       console.error('Error updating temperature ranges:', error);
@@ -224,9 +229,19 @@ export default function TemperatureLogs() {
         </Box>
       </Box>
 
-      <Alert severity="info" sx={{ mb: 3 }}>
-        {language === 'fr' ? `Plage de température sûre: ${tempRange.min}°C à ${tempRange.max}°C pour les articles réfrigérés` : `Safe temperature range: ${tempRange.min}°C to ${tempRange.max}°C for refrigerated items`}
-      </Alert>
+      {tempRange.min == null || tempRange.max == null ? (
+        <Alert severity="warning" sx={{ mb: 3 }}>
+          {language === 'fr' ? 'Limites de température réfrigérée non configurées. Définissez-les dans les paramètres.' : 'Refrigerated temperature limits are not configured. Set them in settings.'}
+        </Alert>
+      ) : (
+        <Alert severity={tempRange.unconfirmed ? 'warning' : 'info'} sx={{ mb: 3 }}>
+          {language === 'fr' ? `Plage de température configurée: ${tempRange.min}°C à ${tempRange.max}°C pour les articles réfrigérés` : `Configured temperature range: ${tempRange.min}°C to ${tempRange.max}°C for refrigerated items`}
+          {' '}
+          {tempRange.unconfirmed
+            ? (language === 'fr' ? '(non confirmée)' : '(unconfirmed)')
+            : (language === 'fr' ? '(confirmée)' : '(confirmed)')}
+        </Alert>
+      )}
 
       <TableContainer component={Paper}>
         <Table>
@@ -398,15 +413,15 @@ export default function TemperatureLogs() {
               <TextField
                 label="Min (°C)"
                 type="number"
-                value={tempSettings.refrigerated_min}
-                onChange={(e) => setTempSettings({ ...tempSettings, refrigerated_min: parseFloat(e.target.value) })}
+                value={tempSettings.refrigerated_min ?? ''}
+                onChange={(e) => setTempSettings({ ...tempSettings, refrigerated_min: parseLimit(e.target.value) })}
                 sx={{ flex: 1 }}
               />
               <TextField
                 label="Max (°C)"
                 type="number"
-                value={tempSettings.refrigerated_max}
-                onChange={(e) => setTempSettings({ ...tempSettings, refrigerated_max: parseFloat(e.target.value) })}
+                value={tempSettings.refrigerated_max ?? ''}
+                onChange={(e) => setTempSettings({ ...tempSettings, refrigerated_max: parseLimit(e.target.value) })}
                 sx={{ flex: 1 }}
               />
             </Box>
@@ -416,15 +431,15 @@ export default function TemperatureLogs() {
               <TextField
                 label="Min (°C)"
                 type="number"
-                value={tempSettings.frozen_min}
-                onChange={(e) => setTempSettings({ ...tempSettings, frozen_min: parseFloat(e.target.value) })}
+                value={tempSettings.frozen_min ?? ''}
+                onChange={(e) => setTempSettings({ ...tempSettings, frozen_min: parseLimit(e.target.value) })}
                 sx={{ flex: 1 }}
               />
               <TextField
                 label="Max (°C)"
                 type="number"
-                value={tempSettings.frozen_max}
-                onChange={(e) => setTempSettings({ ...tempSettings, frozen_max: parseFloat(e.target.value) })}
+                value={tempSettings.frozen_max ?? ''}
+                onChange={(e) => setTempSettings({ ...tempSettings, frozen_max: parseLimit(e.target.value) })}
                 sx={{ flex: 1 }}
               />
             </Box>
@@ -434,15 +449,15 @@ export default function TemperatureLogs() {
               <TextField
                 label="Min (°C)"
                 type="number"
-                value={tempSettings.ambient_min}
-                onChange={(e) => setTempSettings({ ...tempSettings, ambient_min: parseFloat(e.target.value) })}
+                value={tempSettings.ambient_min ?? ''}
+                onChange={(e) => setTempSettings({ ...tempSettings, ambient_min: parseLimit(e.target.value) })}
                 sx={{ flex: 1 }}
               />
               <TextField
                 label="Max (°C)"
                 type="number"
-                value={tempSettings.ambient_max}
-                onChange={(e) => setTempSettings({ ...tempSettings, ambient_max: parseFloat(e.target.value) })}
+                value={tempSettings.ambient_max ?? ''}
+                onChange={(e) => setTempSettings({ ...tempSettings, ambient_max: parseLimit(e.target.value) })}
                 sx={{ flex: 1 }}
               />
             </Box>

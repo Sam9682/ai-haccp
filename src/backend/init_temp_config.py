@@ -25,15 +25,13 @@ def init_temperature_config():
         with open('pricing_config.yaml', 'r') as f:
             config = yaml.safe_load(f)
             temp_ranges = config.get('temperature_ranges', {})
-    except:
-        temp_ranges = {
-            'refrigerated_min': -18,
-            'refrigerated_max': 4,
-            'frozen_min': -25,
-            'frozen_max': -18,
-            'ambient_min': 15,
-            'ambient_max': 25
-        }
+    except Exception:
+        # No hardcoded fallback limits: without a YAML source nothing is seeded.
+        temp_ranges = {}
+    if not temp_ranges:
+        print("No temperature_ranges found in pricing_config.yaml; nothing initialized "
+              "(limits must be set and confirmed by each user)")
+        return
     
     # Insert temperature ranges into database
     for param_name, value in temp_ranges.items():

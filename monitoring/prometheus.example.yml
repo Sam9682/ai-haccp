@@ -1,0 +1,30 @@
+# Example Prometheus scrape configuration for the MCP server (Req 24.4, 24.9).
+#
+# /metrics is served by `mcp-server` on the internal network only (nginx answers 404 on the
+# public server block) and requires `Authorization: Bearer ${METRICS_TOKEN}`.
+# Prometheus does not expand environment variables, so write the same value as METRICS_TOKEN
+# into the file below (mode 0400, never committed) and mount it into the Prometheus container.
+#
+#   printf '%s' "$METRICS_TOKEN" > monitoring/metrics_token
+#
+# Run Prometheus on the compose network `haccp-network` so `mcp-server` resolves.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: haccp-mcp-server
+    metrics_path: /metrics
+    scheme: http                     # internal network, TLS is terminated by nginx
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/secrets/metrics_token
+    static_configs:
+      - targets: ["mcp-server:8001"]
+        # One worker per container: when you scale replicas, list each replica or use
+        # dns_sd_configs on the service name so every worker is scraped.
+
+# Reading the 95th-percentile latency target of 500 ms (Req 26.1), excluding export_register:
+#
+#   histogram_quantile(0.95,
+#     sum by (le) (rate(haccp_mcp_request_duration_seconds_bucket{tool!="export_register"}[5m])))

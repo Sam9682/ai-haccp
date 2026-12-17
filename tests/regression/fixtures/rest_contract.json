@@ -1,0 +1,641 @@
+[
+  {
+    "method": "GET",
+    "path": "/health",
+    "shape": {
+      "status": "str",
+      "timestamp": "str"
+    },
+    "status": 200,
+    "step": "health"
+  },
+  {
+    "method": "GET",
+    "path": "/help",
+    "shape": {
+      "quick_commands": [
+        "str"
+      ],
+      "sections": [
+        {
+          "content": "str",
+          "title": "str"
+        }
+      ],
+      "title": "str",
+      "version": "str"
+    },
+    "status": 200,
+    "step": "help"
+  },
+  {
+    "method": "POST",
+    "path": "/auth/login",
+    "shape": {
+      "detail": "str"
+    },
+    "status": 401,
+    "step": "login_bad_password"
+  },
+  {
+    "method": "POST",
+    "path": "/auth/login",
+    "shape": {
+      "access_token": "str",
+      "token_type": "str",
+      "user": {
+        "email": "str",
+        "id": "int",
+        "is_active": "null",
+        "name": "str",
+        "organization_id": "int",
+        "role": "str"
+      }
+    },
+    "status": 200,
+    "step": "login"
+  },
+  {
+    "method": "GET",
+    "path": "/temperature-logs",
+    "shape": {
+      "detail": "str"
+    },
+    "status": 401,
+    "step": "no_token"
+  },
+  {
+    "method": "GET",
+    "path": "/temperature-logs",
+    "shape": {
+      "detail": "str"
+    },
+    "status": 401,
+    "step": "bad_token"
+  },
+  {
+    "method": "POST",
+    "path": "/organizations",
+    "shape": {
+      "created_at": "str",
+      "id": "int",
+      "name": "str",
+      "type": "str"
+    },
+    "status": 200,
+    "step": "create_organization"
+  },
+  {
+    "method": "POST",
+    "path": "/users",
+    "shape": {
+      "created_at": "str",
+      "email": "str",
+      "id": "int",
+      "is_active": "bool",
+      "name": "str",
+      "organization_id": "int",
+      "role": "str"
+    },
+    "status": 200,
+    "step": "create_user"
+  },
+  {
+    "method": "POST",
+    "path": "/temperature-logs",
+    "shape": {
+      "created_at": "str",
+      "equipment_id": "str",
+      "id": "int",
+      "is_within_limits": "bool",
+      "location": "str",
+      "temperature": "str"
+    },
+    "status": 200,
+    "step": "create_temperature_log"
+  },
+  {
+    "method": "POST",
+    "path": "/temperature-logs",
+    "shape": {
+      "detail": [
+        {
+          "input": {
+            "location": "str"
+          },
+          "loc": [
+            "str"
+          ],
+          "msg": "str",
+          "type": "str"
+        }
+      ]
+    },
+    "status": 422,
+    "step": "create_temperature_log_invalid"
+  },
+  {
+    "method": "GET",
+    "path": "/temperature-logs",
+    "shape": [
+      {
+        "created_at": "str",
+        "equipment_id": "str",
+        "id": "int",
+        "is_within_limits": "bool",
+        "location": "str",
+        "temperature": "str"
+      }
+    ],
+    "status": 200,
+    "step": "list_temperature_logs"
+  },
+  {
+    "method": "GET",
+    "path": "/temperature-locations",
+    "shape": [
+      "str"
+    ],
+    "status": 200,
+    "step": "list_temperature_locations"
+  },
+  {
+    "method": "PUT",
+    "path": "/temperature-logs/1",
+    "shape": {
+      "created_at": "str",
+      "equipment_id": "str",
+      "id": "int",
+      "is_within_limits": "bool",
+      "location": "str",
+      "temperature": "str"
+    },
+    "status": 200,
+    "step": "update_temperature_log"
+  },
+  {
+    "method": "PUT",
+    "path": "/temperature-logs/999999",
+    "shape": {
+      "detail": "str"
+    },
+    "status": 404,
+    "step": "update_temperature_log_missing"
+  },
+  {
+    "method": "POST",
+    "path": "/temperature-logs",
+    "shape": {
+      "created_at": "str",
+      "equipment_id": "str",
+      "id": "int",
+      "is_within_limits": "bool",
+      "location": "str",
+      "temperature": "str"
+    },
+    "status": 200,
+    "step": "create_temperature_log_to_delete"
+  },
+  {
+    "method": "DELETE",
+    "path": "/temperature-logs/2",
+    "shape": {
+      "message": "str"
+    },
+    "status": 200,
+    "step": "delete_temperature_log"
+  },
+  {
+    "method": "DELETE",
+    "path": "/temperature-logs/999999",
+    "shape": {
+      "detail": "str"
+    },
+    "status": 404,
+    "step": "delete_temperature_log_missing"
+  },
+  {
+    "method": "POST",
+    "path": "/products",
+    "shape": {
+      "allergens": "empty",
+      "category": "str",
+      "created_at": "str",
+      "id": "int",
+      "name": "str",
+      "shelf_life_days": "int",
+      "storage_temp_max": "str",
+      "storage_temp_min": "str"
+    },
+    "status": 200,
+    "step": "create_product"
+  },
+  {
+    "method": "GET",
+    "path": "/products",
+    "shape": [
+      {
+        "allergens": "empty",
+        "category": "str",
+        "created_at": "str",
+        "id": "int",
+        "name": "str",
+        "shelf_life_days": "int",
+        "storage_temp_max": "str",
+        "storage_temp_min": "str"
+      }
+    ],
+    "status": 200,
+    "step": "list_products"
+  },
+  {
+    "method": "PATCH",
+    "path": "/products/4",
+    "shape": {
+      "allergens": "null",
+      "category": "null",
+      "created_at": "str",
+      "id": "int",
+      "name": "str",
+      "shelf_life_days": "null",
+      "storage_temp_max": "null",
+      "storage_temp_min": "null"
+    },
+    "status": 200,
+    "step": "update_product"
+  },
+  {
+    "method": "POST",
+    "path": "/suppliers",
+    "shape": {
+      "certification_status": "str",
+      "contact_info": {
+        "phone": "str"
+      },
+      "created_at": "str",
+      "id": "int",
+      "name": "str",
+      "risk_level": "int"
+    },
+    "status": 200,
+    "step": "create_supplier"
+  },
+  {
+    "method": "GET",
+    "path": "/suppliers",
+    "shape": [
+      {
+        "certification_status": "str",
+        "contact_info": {
+          "phone": "str"
+        },
+        "created_at": "str",
+        "id": "int",
+        "name": "str",
+        "risk_level": "int"
+      }
+    ],
+    "status": 200,
+    "step": "list_suppliers"
+  },
+  {
+    "method": "POST",
+    "path": "/cleaning-plans",
+    "shape": {
+      "cleaning_frequency": "str",
+      "created_at": "str",
+      "description": "str",
+      "estimated_duration": "int",
+      "id": "int",
+      "name": "str",
+      "rooms": [
+        {
+          "name": "str"
+        }
+      ]
+    },
+    "status": 200,
+    "step": "create_cleaning_plan"
+  },
+  {
+    "method": "GET",
+    "path": "/cleaning-plans",
+    "shape": [
+      {
+        "cleaning_frequency": "str",
+        "created_at": "str",
+        "description": "str",
+        "estimated_duration": "int",
+        "id": "int",
+        "name": "str",
+        "rooms": [
+          {
+            "name": "str"
+          }
+        ]
+      }
+    ],
+    "status": 200,
+    "step": "list_cleaning_plans"
+  },
+  {
+    "method": "POST",
+    "path": "/room-cleaning",
+    "shape": {
+      "cleaned_at": "str",
+      "cleaned_by": "int",
+      "cleaning_plan_id": "int",
+      "id": "int",
+      "notes": "str",
+      "room_name": "str"
+    },
+    "status": 200,
+    "step": "mark_room_cleaned"
+  },
+  {
+    "method": "GET",
+    "path": "/room-cleanings/1",
+    "shape": [
+      {
+        "cleaned_at": "str",
+        "cleaned_by": "int",
+        "cleaning_plan_id": "int",
+        "id": "int",
+        "notes": "str",
+        "room_name": "str"
+      }
+    ],
+    "status": 200,
+    "step": "list_room_cleanings"
+  },
+  {
+    "method": "POST",
+    "path": "/material-reception",
+    "shape": {
+      "ai_analysis": "null",
+      "barcode": "null",
+      "batch_number": "str",
+      "category": "str",
+      "expiry_date": "null",
+      "id": "int",
+      "product_name": "str",
+      "quality_notes": "null",
+      "quantity": "float",
+      "received_at": "str",
+      "received_by": "int",
+      "supplier_id": "int",
+      "temperature_on_arrival": "float",
+      "unit": "str"
+    },
+    "status": 200,
+    "step": "create_material_reception"
+  },
+  {
+    "method": "GET",
+    "path": "/material-receptions",
+    "shape": [
+      {
+        "ai_analysis": "null",
+        "barcode": "null",
+        "batch_number": "str",
+        "category": "str",
+        "expiry_date": "null",
+        "id": "int",
+        "product_name": "str",
+        "quality_notes": "null",
+        "quantity": "float",
+        "received_at": "str",
+        "received_by": "int",
+        "supplier_id": "int",
+        "temperature_on_arrival": "float",
+        "unit": "str"
+      }
+    ],
+    "status": 200,
+    "step": "list_material_receptions"
+  },
+  {
+    "method": "PATCH",
+    "path": "/material-receptions/1",
+    "shape": {
+      "ai_analysis": "null",
+      "barcode": "null",
+      "batch_number": "str",
+      "category": "str",
+      "expiry_date": "null",
+      "id": "int",
+      "product_name": "str",
+      "quality_notes": "str",
+      "quantity": "float",
+      "received_at": "str",
+      "received_by": "int",
+      "supplier_id": "int",
+      "temperature_on_arrival": "float",
+      "unit": "str"
+    },
+    "status": 200,
+    "step": "update_material_reception"
+  },
+  {
+    "method": "GET",
+    "path": "/configuration",
+    "shape": [
+      {
+        "created_at": "str",
+        "id": "int",
+        "parameter": "str",
+        "parent_parameter": "str",
+        "updated_at": "str",
+        "value": "str"
+      }
+    ],
+    "status": 200,
+    "step": "get_configuration"
+  },
+  {
+    "method": "GET",
+    "path": "/temperature-ranges",
+    "shape": {
+      "ambient_max": "str",
+      "ambient_min": "str",
+      "created_at": "str",
+      "frozen_max": "str",
+      "frozen_min": "str",
+      "id": "int",
+      "refrigerated_max": "str",
+      "refrigerated_min": "str",
+      "updated_at": "str",
+      "user_id": "int"
+    },
+    "status": 200,
+    "step": "get_temperature_ranges_default"
+  },
+  {
+    "method": "PUT",
+    "path": "/temperature-ranges",
+    "shape": {
+      "ambient_max": "str",
+      "ambient_min": "str",
+      "created_at": "str",
+      "frozen_max": "str",
+      "frozen_min": "str",
+      "id": "int",
+      "refrigerated_max": "str",
+      "refrigerated_min": "str",
+      "updated_at": "str",
+      "user_id": "int"
+    },
+    "status": 200,
+    "step": "update_temperature_ranges"
+  },
+  {
+    "method": "GET",
+    "path": "/temperature-ranges",
+    "shape": {
+      "ambient_max": "str",
+      "ambient_min": "str",
+      "created_at": "str",
+      "frozen_max": "str",
+      "frozen_min": "str",
+      "id": "int",
+      "refrigerated_max": "str",
+      "refrigerated_min": "str",
+      "updated_at": "str",
+      "user_id": "int"
+    },
+    "status": 200,
+    "step": "get_temperature_ranges_updated"
+  },
+  {
+    "method": "POST",
+    "path": "/incidents",
+    "shape": {
+      "category": "str",
+      "corrective_actions": "null",
+      "created_at": "str",
+      "description": "str",
+      "id": "int",
+      "reported_by": "int",
+      "resolved_at": "null",
+      "root_cause": "null",
+      "severity": "str",
+      "status": "str",
+      "title": "str"
+    },
+    "status": 200,
+    "step": "create_incident"
+  },
+  {
+    "method": "GET",
+    "path": "/incidents",
+    "shape": [
+      {
+        "category": "str",
+        "corrective_actions": "null",
+        "created_at": "str",
+        "description": "str",
+        "id": "int",
+        "reported_by": "int",
+        "resolved_at": "null",
+        "root_cause": "null",
+        "severity": "str",
+        "status": "str",
+        "title": "str"
+      }
+    ],
+    "status": 200,
+    "step": "list_incidents"
+  },
+  {
+    "method": "POST",
+    "path": "/batch-tracking",
+    "shape": {
+      "batch_number": "str",
+      "created_at": "str",
+      "expiry_date": "str",
+      "id": "int",
+      "location": "str",
+      "product_id": "int",
+      "production_date": "str",
+      "status": "str",
+      "supplier_id": "int"
+    },
+    "status": 200,
+    "step": "create_batch_tracking"
+  },
+  {
+    "method": "GET",
+    "path": "/batch-tracking",
+    "shape": [
+      {
+        "batch_number": "str",
+        "created_at": "str",
+        "expiry_date": "str",
+        "id": "int",
+        "location": "str",
+        "product_id": "int",
+        "production_date": "str",
+        "status": "str",
+        "supplier_id": "int"
+      }
+    ],
+    "status": 200,
+    "step": "list_batch_tracking"
+  },
+  {
+    "method": "POST",
+    "path": "/cleaning-records",
+    "shape": {
+      "area": "str",
+      "cleaning_type": "str",
+      "created_at": "str",
+      "id": "int",
+      "notes": "str",
+      "performed_by": "int",
+      "products_used": [
+        "str"
+      ],
+      "verified_by": "null"
+    },
+    "status": 200,
+    "step": "create_cleaning_record"
+  },
+  {
+    "method": "GET",
+    "path": "/cleaning-records",
+    "shape": [
+      {
+        "area": "str",
+        "cleaning_type": "str",
+        "created_at": "str",
+        "id": "int",
+        "notes": "str",
+        "performed_by": "int",
+        "products_used": [
+          "str"
+        ],
+        "verified_by": "null"
+      }
+    ],
+    "status": 200,
+    "step": "list_cleaning_records"
+  },
+  {
+    "method": "GET",
+    "path": "/usage-report",
+    "shape": {
+      "monthly_cost": "float",
+      "total_cost": "float",
+      "usage_breakdown": [
+        {
+          "action": "str",
+          "avg_execution_time": "float",
+          "cost": "float",
+          "count": "int"
+        }
+      ]
+    },
+    "status": 200,
+    "step": "usage_report"
+  }
+]

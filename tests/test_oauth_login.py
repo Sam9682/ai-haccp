@@ -1,0 +1,307 @@
+"""Login, consent, SSO hook, and throttling (task 6.3).
+
+Runs on in-memory SQLite, like test_oauth_endpoints. The ``auth_find_user``
+function path is PostgreSQL-only and is not covered here. Route tests are
+skipped when FastAPI is not installed.
+"""
+import hashlib
+import re
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+import pytest
+import sqlalchemy as sa
+from hypothesis import given, strategies as st
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "backend"))
+from test_oauth_endpoints import BASE, CHALLENGE, REDIRECT, VERIFIER, auth_params, make_service  # noqa: E402
+from oauth import identity  # noqa: E402
+from oauth.settings import SUPPORTED_SCOPES, SettingsError  # noqa: E402
+from oauth.throttle import LoginThrottle, ThrottleLimits  # noqa: E402
+
+SECRET = "s" * 40
+
+
+def sha(pw):
+    return hashlib.sha256(pw.encode()).hexdigest()
+
+
+@pytest.fixture
+def svc(clock):
+    from test_oauth_endpoints import make_service as ms
+    s = ms(clock)
+    with s.engine.begin() as conn:
+        conn.execute(sa.text(
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, password_hash TEXT, name TEXT, "
+            "role TEXT, organization_id INTEGER, is_active BOOLEAN)"))
+        conn.execute(sa.text(
+            "INSERT INTO users VALUES (1,'ann@x.fr',:p,'Ann','manager',7,1),"
+            "(2,'off@x.fr',:p,'Off','user',7,0),(3,'orphan@x.fr',:p,'Orph','user',NULL,1)"),
+            {"p": sha("pw1")})
+    return s
+
+
+@pytest.fixture
+def clock():
+    from test_oauth_endpoints import Clock
+    return Clock()
+
+
+# ---- identity hook ----
+
+def test_password_hook(svc):
+    ok = identity.authenticate_password(svc.engine, "ANN@x.fr", "pw1")
+    assert (ok.user_id, ok.organization_id) == (1, 7)
+    assert identity.authenticate_password(svc.engine, "ann@x.fr", "bad") is None
+    assert identity.authenticate_password(svc.engine, "off@x.fr", "pw1") is None      # inactive
+    assert identity.authenticate_password(svc.engine, "orphan@x.fr", "pw1") is None   # no tenant
+    assert identity.authenticate_password(svc.engine, "nobody@x.fr", "pw1") is None
+
+
+def test_sso_hook_never_creates_accounts(svc):
+    validate = {"good": {"email": "ann@x.fr"}, "ghost": {"email": "ghost@x.fr"}}.get
+    assert identity.authenticate_sso(svc.engine, "good", validate).user_id == 1
+    assert identity.authenticate_sso(svc.engine, "forged", validate) is None
+    assert identity.authenticate_sso(svc.engine, "ghost", validate) is None
+    with svc.engine.connect() as c:
+        assert c.execute(sa.text("SELECT count(*) FROM users")).scalar() == 3
+
+
+# ---- throttle ----
+
+def test_throttle_per_account_per_ip_and_window(svc, clock):
+    t = LoginThrottle(svc.engine, ThrottleLimits(max_per_account=2, max_per_ip=3, window_seconds=60),
+                      clock=clock)
+    assert not t.is_blocked("ann@x.fr", "1.1.1.1")
+    t.record_failure("Ann@x.fr", "1.1.1.1")
+    t.record_failure("ann@x.fr", "2.2.2.2")
+    assert t.is_blocked("ann@x.fr", "9.9.9.9")           # account limit, any address
+    assert not t.is_blocked("bob@x.fr", "1.1.1.1")       # other account, ip at 1 of 3
+    t.record_failure("bob@x.fr", "1.1.1.1")
+    t.record_failure("cy@x.fr", "1.1.1.1")
+    assert t.is_blocked("zed@x.fr", "1.1.1.1")           # ip limit, any account
+    clock.now += timedelta(seconds=61)
+    assert not t.is_blocked("ann@x.fr", "1.1.1.1")       # new window
+
+
+def test_throttle_limits_from_env():
+    lim = ThrottleLimits.from_env({"LOGIN_MAX_FAILURES_PER_ACCOUNT": "3",
+                                   "LOGIN_MAX_FAILURES_PER_IP": "9"})
+    assert (lim.max_per_account, lim.max_per_ip) == (3, 9)
+    with pytest.raises(ValueError):
+        ThrottleLimits.from_env({"LOGIN_MAX_FAILURES_PER_IP": "0"})
+
+
+# ---- cookie, pages (need FastAPI) ----
+
+fastapi = pytest.importorskip("fastapi")
+from fastapi import FastAPI  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+from oauth.login import (  # noqa: E402
+    COOKIE_NAME, SCOPE_LABELS_FR, CookieSigner, LoginController, LoginSettings,
+)
+from oauth.routes import build_router  # noqa: E402
+
+
+def test_scope_labels_cover_the_ten_scopes():
+    assert len(SUPPORTED_SCOPES) == 10
+    assert set(SCOPE_LABELS_FR) == set(SUPPORTED_SCOPES)
+
+
+def test_cookie_secret_must_be_long():
+    with pytest.raises(SettingsError):
+        CookieSigner("short")
+
+
+@given(st.dictionaries(st.text(max_size=5), st.integers(), max_size=4), st.integers(0, 200))
+def test_cookie_roundtrip_and_tamper(data, pos):
+    s = CookieSigner(SECRET)
+    value = s.dumps(data)
+    loaded = s.loads(value)
+    assert loaded is not None and {k: loaded[k] for k in data} == data
+    i = pos % len(value)
+    tampered = value[:i] + ("A" if value[i] != "A" else "B") + value[i + 1:]
+    assert s.loads(tampered) is None
+    assert CookieSigner("t" * 40).loads(value) is None
+
+
+def test_cookie_expires():
+    now = [1000.0]
+    s = CookieSigner(SECRET, clock=lambda: now[0])
+    v = s.dumps({"a": 1}, ttl=10)
+    now[0] += 11
+    assert s.loads(v) is None
+
+
+def make_app(svc, **kw):
+    ctl = LoginController(svc, LoginSettings(cookie_secret=SECRET), **kw)
+    app = FastAPI()
+    app.include_router(build_router(svc, ctl.begin_login))
+    app.include_router(ctl.router())
+    return TestClient(app, base_url=BASE, follow_redirects=False), ctl
+
+
+def csrf_of(resp):
+    return re.search(r'name="csrf" value="([^"]+)"', resp.text).group(1)
+
+
+def start(client, **over):
+    r = client.get("/oauth/authorize", params=auth_params(**over))
+    assert r.status_code == 302 and r.headers["location"] == "/login"
+    return r
+
+
+def post_pairs(client, path, pairs):
+    return client.post(path, content=urlencode(pairs),
+                       headers={"Content-Type": "application/x-www-form-urlencoded"})
+
+
+def login(client, user="ann@x.fr", pw="pw1"):
+    page = client.get("/login")
+    return client.post("/login", data={"csrf": csrf_of(page), "username": user, "password": pw})
+
+
+def test_pending_cookie_flags_and_security_headers(svc):
+    client, _ = make_app(svc)
+    r = start(client)
+    cookie = r.headers["set-cookie"].lower()
+    assert COOKIE_NAME in cookie and "httponly" in cookie and "samesite=lax" in cookie
+    assert "secure" in cookie
+    page = client.get("/login")
+    assert page.status_code == 200 and "Client 1" in page.text
+    assert page.headers["x-frame-options"] == "DENY"
+    assert page.headers["referrer-policy"] == "no-referrer"
+    assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+
+
+def test_login_without_cookie_is_refused(svc):
+    client, _ = make_app(svc)
+    assert client.get("/login").status_code == 400
+    assert client.get("/oauth/consent").status_code == 400
+
+
+def test_full_flow_issues_code_and_exchange_works(svc):
+    client, _ = make_app(svc)
+    start(client, scope=" ".join(SUPPORTED_SCOPES), state="st1")
+    r = login(client)
+    assert r.status_code == 303 and r.headers["location"] == "/oauth/consent"
+    page = client.get("/oauth/consent")
+    assert "Client 1" in page.text
+    for scope in SUPPORTED_SCOPES:
+        assert f'value="{scope}"' in page.text
+    assert page.headers["x-frame-options"] == "DENY"
+    r = post_pairs(client, "/oauth/consent", [
+        ("csrf", csrf_of(page)), ("decision", "approve"),
+        ("scope", "haccp.records.read"), ("scope", "haccp.profile.read")])
+    assert r.status_code == 302
+    q = parse_qs(urlsplit(r.headers["location"]).query)
+    assert r.headers["location"].startswith(REDIRECT) and q["state"] == ["st1"] and q["iss"] == [BASE]
+    tok = svc.token({"grant_type": "authorization_code", "client_id": "c1", "code": q["code"][0],
+                     "code_verifier": VERIFIER, "redirect_uri": REDIRECT})
+    assert sorted(tok["scope"].split()) == ["haccp.profile.read", "haccp.records.read"]
+    claims = svc.tokens.verify_access_token(tok["access_token"], now=svc._clock().timestamp())
+    assert (claims.user_id, claims.organization_id) == (1, 7)
+    # Pending cookie is cleared.
+    assert client.get("/oauth/consent").status_code == 400
+
+
+def test_deny_and_empty_choice_redirect_access_denied(svc):
+    for fields in ([("decision", "deny"), ("scope", "haccp.records.read")], [("decision", "approve")]):
+        client, _ = make_app(svc)
+        start(client)
+        login(client)
+        page = client.get("/oauth/consent")
+        r = post_pairs(client, "/oauth/consent", [("csrf", csrf_of(page))] + fields)
+        q = parse_qs(urlsplit(r.headers["location"]).query)
+        assert q["error"] == ["access_denied"] and q["state"] == ["xyz"] and "code" not in q
+
+
+def test_csrf_enforced_on_login_and_consent(svc):
+    client, _ = make_app(svc)
+    start(client)
+    r = client.post("/login", data={"csrf": "wrong", "username": "ann@x.fr", "password": "pw1"})
+    assert r.status_code == 403
+    login(client)
+    r = post_pairs(client, "/oauth/consent", [
+        ("csrf", "wrong"), ("decision", "approve"), ("scope", "haccp.records.read")])
+    assert r.status_code == 403
+    with svc.engine.connect() as c:
+        assert c.execute(sa.text("SELECT count(*) FROM oauth_codes")).scalar() == 0
+
+
+def test_consent_requires_login(svc):
+    client, _ = make_app(svc)
+    start(client)
+    page = client.get("/login")
+    assert client.get("/oauth/consent").headers["location"] == "/login"
+    r = post_pairs(client, "/oauth/consent", [
+        ("csrf", csrf_of(page)), ("decision", "approve"), ("scope", "haccp.records.read")])
+    assert r.status_code == 403
+
+
+def test_wrong_password_is_generic_and_throttled(svc, monkeypatch):
+    monkeypatch.setenv("LOGIN_MAX_FAILURES_PER_ACCOUNT", "2")
+    audits = []
+    ctl_settings = LoginSettings(cookie_secret=SECRET, limits=ThrottleLimits.from_env())
+    ctl = LoginController(svc, ctl_settings, audit=lambda a, d: audits.append((a, d)))
+    app = FastAPI()
+    app.include_router(build_router(svc, ctl.begin_login))
+    app.include_router(ctl.router())
+    client = TestClient(app, base_url=BASE, follow_redirects=False)
+    start(client)
+    for _ in range(2):
+        r = login(client, pw="bad")
+        assert r.status_code == 401 and "Identifiants incorrects" in r.text
+    r = login(client, pw="pw1")                      # right password, account now locked
+    assert r.status_code == 429 and int(r.headers["retry-after"]) > 0
+    r = login(client, user="nobody@x.fr", pw="x")    # unknown account behaves the same
+    assert r.status_code == 401
+    assert [a for a, _ in audits].count("login_failed") == 3
+    assert "login_blocked" in [a for a, _ in audits]
+    assert all("pw" not in str(d) and "bad" not in str(d) for _, d in audits)
+
+
+def test_sso_flow(svc):
+    validate = {"tok": {"email": "ann@x.fr"}}.get
+    ctl_settings = LoginSettings(cookie_secret=SECRET, sso_provider_url="https://sso.example.com")
+    ctl = LoginController(svc, ctl_settings, sso_validator=validate)
+    app = FastAPI()
+    app.include_router(build_router(svc, ctl.begin_login))
+    app.include_router(ctl.router())
+    client = TestClient(app, base_url=BASE, follow_redirects=False)
+    start(client)
+    assert "/login/sso" in client.get("/login").text
+    r = client.get("/login/sso")
+    target = urlsplit(r.headers["location"])
+    assert target.netloc == "sso.example.com" and target.path == "/sso/auth"
+    q = parse_qs(target.query)
+    assert q["redirect_uri"] == [BASE + "/login/sso/callback"]
+    # Bad token, then wrong state, then success.
+    r = client.get("/login/sso/callback", params={"token": "forged", "state": q["state"][0]})
+    assert r.status_code == 401
+    client.get("/login/sso")
+    r = client.get("/login/sso/callback", params={"token": "tok", "state": "other"})
+    assert r.status_code == 403
+    q = parse_qs(urlsplit(client.get("/login/sso").headers["location"]).query)
+    r = client.get("/login/sso/callback", params={"token": "tok", "state": q["state"][0]})
+    assert r.status_code == 303 and r.headers["location"] == "/oauth/consent"
+
+
+def test_sso_disabled_without_provider(svc):
+    client, _ = make_app(svc)
+    start(client)
+    assert "/login/sso" not in client.get("/login").text
+    assert client.get("/login/sso").status_code == 503
+
+
+def test_client_name_is_escaped(svc):
+    from oauth.clients import insert_client
+    with svc.engine.begin() as conn:
+        insert_client(conn, client_id="x1", client_name="<script>alert(1)</script>",
+                      redirect_uris=[REDIRECT], scopes=list(SUPPORTED_SCOPES), registration="dynamic")
+    client, _ = make_app(svc)
+    client.get("/oauth/authorize", params=auth_params(client_id="x1"))
+    assert "<script>" not in client.get("/login").text

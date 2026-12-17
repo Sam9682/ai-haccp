@@ -60,8 +60,8 @@ def create_demo_data():
                     category="Fish",
                     allergens=["fish"],
                     shelf_life_days=3,
-                    storage_temp_min=Decimal("0.0"),
-                    storage_temp_max=Decimal("4.0")
+                    storage_temp_min=None,
+                    storage_temp_max=None
                 ),
                 Product(
                     organization_id=demo_org.id,
@@ -69,8 +69,8 @@ def create_demo_data():
                     category="Poultry",
                     allergens=[],
                     shelf_life_days=5,
-                    storage_temp_min=Decimal("0.0"),
-                    storage_temp_max=Decimal("4.0")
+                    storage_temp_min=None,
+                    storage_temp_max=None
                 ),
                 Product(
                     organization_id=demo_org.id,
@@ -78,8 +78,8 @@ def create_demo_data():
                     category="Vegetables",
                     allergens=[],
                     shelf_life_days=7,
-                    storage_temp_min=Decimal("0.0"),
-                    storage_temp_max=Decimal("4.0")
+                    storage_temp_min=None,
+                    storage_temp_max=None
                 )
             ]
             
@@ -137,7 +137,7 @@ def create_demo_data():
                     temperature=temp,
                     recorded_by=demo_user.id,
                     equipment_id=f"EQUIP_{location.replace(' ', '_').upper()}",
-                    is_within_limits=True,
+                    is_within_limits=None,  # no confirmed limits: compliance unknown
                     created_at=log_time
                 )
                 db.add(temp_log)
