@@ -13,8 +13,25 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 Base = declarative_base()
 
+def rls_managed() -> bool:
+    """True when the app runs as the RLS-restricted application role (DATABASE_URL_APP).
+
+    In that mode the `migrate` service (haccp_owner) owns the schema and the policies.
+    The application role cannot create tables, and row-level security refuses any write
+    without a tenant context, so bootstrap seeding through DATABASE_URL must not run.
+    """
+    url = os.getenv("DATABASE_URL_APP", "").strip()
+    return bool(url) and not url.lower().startswith("sqlite")
+
 def init_database():
     """Initialize database tables and demo data"""
+    if rls_managed():
+        # Schema comes from Alembic; seeding as haccp_app violates the organizations RLS policy.
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        logger.info("Row-level security mode: schema managed by migrations, demo seeding skipped")
+        return
+
     from models import Base
     from passlib.context import CryptContext
     

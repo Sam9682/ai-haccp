@@ -4,12 +4,12 @@ events {
 
 http {
     upstream backend {
-        server backend:9001;
+        server api:9001;
     }
 
-    upstream frontend {
-        server frontend:9002;
-    }
+    # Docker DNS. The frontend service only exists with `--profile frontend`, so it is
+    # resolved at request time (below) instead of at startup.
+    resolver 127.0.0.11 valid=10s;
 
     # Rate limiting - disabled for open access
     # limit_req_zone $binary_remote_addr zone=api:10m rate=10r/s;
@@ -112,7 +112,8 @@ http {
                 return 204;
             }
 
-            proxy_pass http://frontend/;
+            set $frontend_upstream http://frontend:9002;
+            proxy_pass $frontend_upstream;
             proxy_set_header Host $host;
             proxy_set_header X-Real-IP $remote_addr;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;

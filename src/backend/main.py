@@ -42,15 +42,17 @@ async def startup_event():
         from services.uow import check_role_safety
         check_role_safety()
     init_database()
-    # Ensure admin user exists (bootstrap path: DATABASE_URL, no tenant context)
-    db = next(legacy_get_db())
-    try:
-        ensure_admin_user(db)
-        print("Admin user ensured")
-    except Exception as e:
-        print(f"Warning: Could not ensure admin user: {e}")
-    finally:
-        db.close()
+    if not tenant_mode():
+        # Ensure admin user exists (bootstrap path: DATABASE_URL, no tenant context).
+        # Skipped in tenant mode: haccp_app cannot write organizations without a tenant (RLS).
+        db = next(legacy_get_db())
+        try:
+            ensure_admin_user(db)
+            print("Admin user ensured")
+        except Exception as e:
+            print(f"Warning: Could not ensure admin user: {e}")
+        finally:
+            db.close()
     print("Database initialized successfully")
 
 app.add_middleware(

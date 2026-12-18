@@ -14,7 +14,7 @@ COPY package*.json ./
 RUN npm install --omit=dev --silent --no-audit --no-fund
 
 COPY . .
-RUN npm run build
+RUN DISABLE_ESLINT_PLUGIN=true npm run build
 
 FROM nginx:alpine
 

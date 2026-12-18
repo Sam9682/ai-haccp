@@ -1,1 +1,1 @@
-./shared/deployApp.sh
+./agentic-ai-plateform--skills/deployApp.sh
