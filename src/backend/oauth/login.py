@@ -19,7 +19,7 @@ import logging
 import os
 import secrets
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Optional
 from urllib.parse import parse_qsl, urlencode
 
@@ -27,18 +27,23 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from . import identity
+from . import identity, sso_state
 from .routes import NO_STORE, PAGE_HEADERS, _form, _redirect_with, error_page, source_address
 from .service import (
     AuthorizationPageError, AuthorizationRedirectError, AuthorizationRequest, OAuthError,
     OAuthService,
 )
-from .settings import SUPPORTED_SCOPES, SettingsError
+from .settings import SUPPORTED_SCOPES, SettingsError, parse_sso_mode, validate_sso_provider_url
 from .throttle import LoginThrottle, ThrottleLimits
 
 log = logging.getLogger(__name__)
 
 COOKIE_NAME = "haccp_oauth_pending"
+RESULT_COOKIE_NAME = "haccp_sso_result"
+RESULT_TTL_SECONDS = 120
+SSO_COMPLETE_PATH = "/login/sso/complete"
+CALLBACK_HEADERS = {"Cache-Control": "no-store", "Pragma": "no-cache",
+                    "Referrer-Policy": "no-referrer"}
 PENDING_TTL_SECONDS = 600
 MAX_FIELD = 1024
 
@@ -104,6 +109,9 @@ class CookieSigner:
 class LoginSettings:
     cookie_secret: str
     sso_provider_url: str = ""
+    sso_mode: str = "legacy"
+    sso_app_id: str = ""
+    sso_app_secret: str = field(default="", repr=False)
     limits: ThrottleLimits = ThrottleLimits()
 
     @classmethod
@@ -113,9 +121,15 @@ class LoginSettings:
             limits = ThrottleLimits.from_env(env)
         except ValueError as exc:
             raise SettingsError(str(exc)) from exc
+        mode = parse_sso_mode(env.get("SSO_MODE"))
+        provider = validate_sso_provider_url(env.get("SSO_PROVIDER_URL") or "")
+        app_id = (env.get("SSO_APP_ID") or "").strip()
+        app_secret = env.get("SSO_APP_SECRET") or ""
+        if mode == "strict" and (not app_id or not app_secret.strip()):
+            raise SettingsError("SSO_MODE=strict requires SSO_APP_ID and SSO_APP_SECRET")
         return cls(cookie_secret=env.get("OAUTH_COOKIE_SECRET", ""),
-                   sso_provider_url=(env.get("SSO_PROVIDER_URL") or "").strip(),
-                   limits=limits)
+                   sso_provider_url=provider, sso_mode=mode,
+                   sso_app_id=app_id, sso_app_secret=app_secret, limits=limits)
 
 
 # ---- pages ---------------------------------------------------------------
@@ -189,8 +203,11 @@ class LoginController:
         self.signer = CookieSigner(settings.cookie_secret, clock)
         self.throttle = throttle or LoginThrottle(service.engine, settings.limits)
         self.audit = audit
-        if sso_validator is None and settings.sso_provider_url:
-            sso_validator = identity.http_sso_validator(settings.sso_provider_url)
+        if settings.sso_mode == "off":
+            sso_validator = None
+        elif sso_validator is None and settings.sso_provider_url:
+            sso_validator = identity.http_sso_validator(
+                settings.sso_provider_url, settings.sso_app_id, settings.sso_app_secret)
         self.sso_validator = sso_validator
         self.sso_enabled = sso_validator is not None
         self._secure = service.settings.public_base_url.startswith("https://")
@@ -261,14 +278,20 @@ class LoginController:
         if self.throttle.is_blocked(None, ip):
             self._record("login_blocked", reason="throttled")
             return "blocked", None
-        who = identity.authenticate_sso(self.service.engine, sso_token, self.sso_validator)
-        if who is None:
+        res = identity.resolve_sso(self.service.engine, sso_token, self.sso_validator,
+                                   mode=self.settings.sso_mode)
+        if res.identity is None:
             self.throttle.record_failure(None, ip)
-            self._record("login_failed", method="sso")
+            self._sso_refused(res.reason or "invalid", ip)
             return "bad", None
-        self._record("login_succeeded", method="sso", user_id=who.user_id,
-                     organization_id=who.organization_id)
+        who = res.identity
+        self._record("sso_login_succeeded", user_id=who.user_id,
+                     organization_id=who.organization_id, sub=res.sub, amr=list(res.amr),
+                     source=ip[:64] if ip else None)
         return "ok", who
+
+    def _sso_refused(self, reason: str, ip: str = "") -> None:
+        self._record("sso_login_refused", reason=reason, source=ip[:64] if ip else None)
 
     # -- handlers --
 
@@ -318,19 +341,110 @@ class LoginController:
                             sso=self.sso_enabled, status=401, headers=NO_STORE)
 
     async def sso_start(self, request: Request) -> Response:
+        if self.settings.sso_mode == "off":
+            return Response(status_code=404, headers=NO_STORE)
         state = self._state(request)
         if state is None:
             return self._expired()
         if not self.sso_enabled or not self.settings.sso_provider_url:
             return error_page("login_unavailable", 503)
-        nonce = secrets.token_urlsafe(24)
         callback = self.service.settings.url("/login/sso/callback")
-        target = (self.settings.sso_provider_url.rstrip("/") + "/sso/auth?"
-                  + urlencode({"redirect_uri": callback, "state": nonce}))
+        if self.settings.sso_mode == "legacy":
+            # Legacy: the callback (task 4.5 replaces it) still compares the raw nonce.
+            nonce = secrets.token_urlsafe(24)
+            sent_state = nonce
+        else:
+            sent_state, nonce = sso_state.issue_state(self.signer)
+        params = {"redirect_uri": callback, "state": sent_state}
+        if self.settings.sso_app_id:
+            params["app_id"] = self.settings.sso_app_id
+        target = (self.settings.sso_provider_url.rstrip("/") + "/sso/auth?" + urlencode(params))
         state = {**state, "sso": nonce}
         return self._cookie(RedirectResponse(target, status_code=302, headers=NO_STORE), state)
 
+    def _consume_state(self, state: Optional[str]) -> Optional[str]:
+        with self.service.engine.begin() as conn:
+            return sso_state.consume_state(conn, self.signer, state)
+
+    @staticmethod
+    def _callback_error(status: int, extra: Optional[dict] = None) -> Response:
+        response = error_page("invalid_request", status)
+        response.headers.update({**CALLBACK_HEADERS, **(extra or {})})
+        return response
+
+    async def sso_callback_post(self, request: Request) -> Response:
+        """POST callback: the provider auto-submits ``token`` and ``state`` in the body.
+
+        The request is cross-site, so the Pending_Cookie (SameSite=Lax) is absent:
+        the state is verified by signature and consumed once. On success the nonce
+        and identity go into the short-lived ``haccp_sso_result`` cookie and the
+        browser is sent to ``/login/sso/complete`` with a 303.
+        """
+        if self.settings.sso_mode == "off":
+            return Response(status_code=404, headers=CALLBACK_HEADERS)
+        if self.settings.sso_mode == "strict" and request.url.query:
+            return self._callback_error(400)
+        try:
+            form = await _form(request)
+        except OAuthError:
+            return self._callback_error(400)
+        token = (form.get("token") or "")[:4096]
+        raw_state = form.get("state") or ""
+        if not token or not raw_state:
+            self._sso_refused("state" if token else "invalid", source_address(request))
+            return self._callback_error(400)
+        nonce = await run_in_threadpool(self._consume_state, raw_state[:4096])
+        if nonce is None:
+            self._sso_refused("state", source_address(request))
+            return self._callback_error(403)
+        outcome, who = await run_in_threadpool(self.check_sso, token, source_address(request))
+        if outcome == "blocked":
+            return self._callback_error(429, {"Retry-After": str(self.throttle.retry_after())})
+        if outcome != "ok":
+            return self._callback_error(401)
+        response = RedirectResponse(SSO_COMPLETE_PATH, status_code=303, headers=CALLBACK_HEADERS)
+        response.set_cookie(
+            RESULT_COOKIE_NAME,
+            self.signer.dumps({"nonce": nonce, "uid": who.user_id, "org": who.organization_id},
+                              ttl=RESULT_TTL_SECONDS),
+            max_age=RESULT_TTL_SECONDS, path="/", httponly=True, samesite="lax", secure=True)
+        return response
+
+    def _clear_result(self, response: Response) -> Response:
+        response.delete_cookie(RESULT_COOKIE_NAME, path="/", httponly=True, samesite="lax",
+                               secure=True)
+        return response
+
+    async def sso_complete(self, request: Request) -> Response:
+        """Bind the callback result to the browser that started the login.
+
+        Needs the Pending_Cookie (sent on this same-site GET under SameSite=Lax) and the
+        result cookie, with equal nonces. Without the Pending_Cookie no code is issued.
+        """
+        if self.settings.sso_mode == "off":
+            return Response(status_code=404, headers=CALLBACK_HEADERS)
+        state = self._state(request)
+        if state is None:
+            return self._clear_result(self._expired())
+        result = self.signer.loads(request.cookies.get(RESULT_COOKIE_NAME))
+        nonce, expected = (result or {}).get("nonce"), state.get("sso")
+        uid, org = (result or {}).get("uid"), (result or {}).get("org")
+        if result is None or not isinstance(uid, int) or not isinstance(org, int):
+            return self._clear_result(self._expired())
+        if (not isinstance(nonce, str) or not isinstance(expected, str) or not expected
+                or not hmac.compare_digest(nonce.encode(), expected.encode())):
+            self._sso_refused("state", source_address(request))
+            return self._clear_result(error_page("invalid_request", 403))
+        response = self._login_done(request, state, identity.UserIdentity(uid, org))
+        response.headers.update(CALLBACK_HEADERS)
+        return self._clear_result(response)
+
     async def sso_callback(self, request: Request) -> Response:
+        """GET callback. ``strict`` refuses it: tokens must not travel in URLs."""
+        if self.settings.sso_mode == "off":
+            return Response(status_code=404, headers=NO_STORE)
+        if self.settings.sso_mode == "strict":
+            return self._callback_error(400)
         state = self._state(request)
         if state is None:
             return self._expired()
@@ -429,6 +543,10 @@ class LoginController:
         r.add_api_route("/login", self.login_post, methods=["POST"], include_in_schema=False)
         r.add_api_route("/login/sso", self.sso_start, methods=["GET"], include_in_schema=False)
         r.add_api_route("/login/sso/callback", self.sso_callback, methods=["GET"],
+                        include_in_schema=False)
+        r.add_api_route("/login/sso/callback", self.sso_callback_post, methods=["POST"],
+                        include_in_schema=False)
+        r.add_api_route(SSO_COMPLETE_PATH, self.sso_complete, methods=["GET"],
                         include_in_schema=False)
         r.add_api_route("/oauth/consent", self.consent_get, methods=["GET"], include_in_schema=False)
         r.add_api_route("/oauth/consent", self.consent_post, methods=["POST"], include_in_schema=False)

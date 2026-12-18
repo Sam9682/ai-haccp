@@ -67,6 +67,10 @@ ACTION_DETAIL_WHITELIST: Mapping[str, frozenset] = {
     "oauth.revoke": frozenset({"client_id", "grant_id", "error_code", "reason"}),
     "login.failed": frozenset({"reason", "source"}),
     "login.succeeded": frozenset({"source"}),
+    "sso_login_succeeded": frozenset({"sub", "amr", "source"}),
+    "sso_login_refused": frozenset({"reason", "source"}),
+    "sso_link_created": frozenset({"linked_user_id", "provider"}),
+    "sso_link_removed": frozenset({"linked_user_id", "provider"}),
 }
 
 _FORBIDDEN_FRAGMENTS = ("password", "passwd", "secret", "token", "code_verifier", "authorization")

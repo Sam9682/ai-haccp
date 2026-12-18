@@ -10,7 +10,7 @@ Both logins live inline in `src/backend/main.py` and end by issuing the legacy H
 |------|----------|----------|
 | Password | `login()`, `POST /auth/login` | Looks up `User.email`, checks the hash with `pwd_context.verify` (bcrypt), falls back to unsalted `sha256` hex (used by the demo/admin user), then issues the JWT. |
 | SSO | `sso_login()`, `POST /auth/sso` | Takes `sso_token` or `token` from the body, **does not validate it**, and always logs in as `sso_user@demo.com` (auto-created in org "SSO Users", role `user`, `password_hash="sso_user"`). |
-| SSO redirect | `Login.js` `redirectToSso()` | Browser goes to `https://www.softfluid.fr/sso/auth?redirect_uri=...`. The provider returns `?token=`/`?sso_token=`/`?code=`, and the frontend posts it to `/auth/sso`. |
+| SSO redirect | `Login.js` `redirectToSso()` | Browser goes to `https://agentic-ai-plateform.com:8081/sso/auth?redirect_uri=...`. The provider returns `?token=`/`?sso_token=`/`?code=`, and the frontend posts it to `/auth/sso`. |
 | Intended validation | `docs/SSO_README.md`, `docs/SSO_INTEGRATION_FIX.md` | `POST {SSO provider}/sso/validate` with `{"token": ...}` returns `{"valid": true, "user": {"email", "username", ...}}`. Not implemented in the backend. |
 
 ## Findings that affect the OAuth server
@@ -20,7 +20,7 @@ Both logins live inline in `src/backend/main.py` and end by issuing the legacy H
 3. **Admin alias bug.** `(User.email == "admin@..." and credentials.email.lower() == "admin")` uses Python `and` on a SQL expression, so the `admin` shortcut never matches. Only the full email works. The hook uses plain email lookup. The spec calls the identifier "username"; in this schema it is the email.
 4. **Unsalted sha256 fallback** is the stored hash for the demo/admin users. The hook keeps it for compatibility (compared in constant time) and the finding is for the audit (task 1.3).
 5. **Auto-creating SSO users** puts users in an organization with no membership. The hook looks users up only, and a first SSO login for an unknown email returns no user. Whether to provision accounts is a product decision.
-6. **SSO provider URL is inconsistent**: `https://www.softfluid.fr` (frontend), `https://www.swautomorph.com` (SSO_README), `http://ai-swautomorph.swautomorph.com:5002` (SSO_INTEGRATION_FIX). The hook needs a single `SSO_PROVIDER_URL` setting, and the real endpoint must be confirmed with the provider's owner.
+6. **SSO provider URL is inconsistent**: `https://agentic-ai-plateform.com:8081` (frontend), `https://www.swautomorph.com` (SSO_README), `http://ai-swautomorph.swautomorph.com:5002` (SSO_INTEGRATION_FIX). The hook needs a single `SSO_PROVIDER_URL` setting, and the real endpoint must be confirmed with the provider's owner.
 7. The `redirect_uri` the provider accepts is the frontend root, not an `auth`-service URL. A new redirect URI (`{PUBLIC_BASE_URL}/login/sso/callback`) must be registered with the provider for client id `ai-haccp`.
 
 ## Hook to implement in `oauth/` (task 6.3)

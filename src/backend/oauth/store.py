@@ -85,3 +85,22 @@ oauth_refresh_tokens = sa.Table(
     sa.Column("replaced_by_hash", sa.String(64)),
     sa.Column("created_at", _Ts, nullable=False, server_default=sa.func.now()),
 )
+
+# SSO tables (migration 0007). users(id) is not part of this metadata, so the
+# foreign key to users is left to the migration.
+sso_identities = sa.Table(
+    "sso_identities", metadata,
+    sa.Column("id", _BigId, primary_key=True, autoincrement=True),
+    sa.Column("provider", sa.Text, nullable=False, server_default="agentic-ai"),
+    sa.Column("subject", sa.Text, nullable=False),
+    sa.Column("user_id", sa.Integer, nullable=False),
+    sa.Column("created_by", sa.Integer),
+    sa.Column("created_at", _Ts, nullable=False, server_default=sa.func.now()),
+    sa.UniqueConstraint("provider", "subject", name="uq_sso_identities_provider_subject"),
+    sa.UniqueConstraint("provider", "user_id", name="uq_sso_identities_provider_user"),
+)
+sso_state_used = sa.Table(
+    "sso_state_used", metadata,
+    sa.Column("nonce_hash", sa.Text, primary_key=True),
+    sa.Column("expires_at", _Ts, nullable=False),
+)

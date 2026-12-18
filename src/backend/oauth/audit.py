@@ -31,6 +31,8 @@ _LOGIN_ACTIONS = {
     "login_failed": ("login.failed", "failure", None),
     "login_blocked": ("login.failed", "failure", "throttled"),
     "login_succeeded": ("login.succeeded", "success", None),
+    "sso_login_succeeded": ("sso_login_succeeded", "success", None),
+    "sso_login_refused": ("sso_login_refused", "failure", None),
     "authorization_granted": ("oauth.authorize", "success", None),
     "authorization_denied": ("oauth.authorize", "failure", "access_denied"),
 }

@@ -1,5 +1,15 @@
 # SSO Integration Fix for AI-HACCP
 
+> **Superseded for the OAuth login.** This note describes the older
+> frontend token-in-URL handling (`?token=` / `?sso_token=`). The OAuth login
+> flow now uses `SSO_MODE`, `SSO_APP_ID` and `SSO_APP_SECRET`, a POST callback
+> with a signed state, a 303 redirect without the token, and `sub` identity
+> links managed with `python -m oauth.sso_links link|unlink`. In `strict` mode a
+> token in the query string is rejected. See [SSO_README.md](SSO_README.md).
+>
+> ChatGPT Android and Plus-plan compatibility with custom MCP servers is not
+> confirmed. `docs/feasibility/android-gate.md` remains the gate.
+
 ## Problem
 When users were redirected from AI-AUTOMORPH SSO with a token parameter, they were still seeing the login page instead of being automatically authenticated and redirected to the dashboard.
 

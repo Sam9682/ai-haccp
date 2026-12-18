@@ -136,8 +136,8 @@ def test_cookie_expires():
     assert s.loads(v) is None
 
 
-def make_app(svc, **kw):
-    ctl = LoginController(svc, LoginSettings(cookie_secret=SECRET), **kw)
+def make_app(svc, settings=None, **kw):
+    ctl = LoginController(svc, settings or LoginSettings(cookie_secret=SECRET), **kw)
     app = FastAPI()
     app.include_router(build_router(svc, ctl.begin_login))
     app.include_router(ctl.router())
@@ -290,11 +290,76 @@ def test_sso_flow(svc):
     assert r.status_code == 303 and r.headers["location"] == "/oauth/consent"
 
 
+def test_sso_start_sends_app_id_and_signed_state_with_nonce_in_cookie(svc):
+    from oauth import sso_state
+    settings = LoginSettings(cookie_secret=SECRET, sso_provider_url="https://sso.example.com",
+                             sso_mode="strict", sso_app_id="haccp-app", sso_app_secret="s3cret")
+    ctl = LoginController(svc, settings, sso_validator={"tok": {"sub": "u"}}.get)
+    app = FastAPI()
+    app.include_router(build_router(svc, ctl.begin_login))
+    app.include_router(ctl.router())
+    client = TestClient(app, base_url=BASE, follow_redirects=False)
+    start(client)
+    q = parse_qs(urlsplit(client.get("/login/sso").headers["location"]).query)
+    assert q["app_id"] == ["haccp-app"]
+    nonce = sso_state.verify_state(ctl.signer, q["state"][0])
+    assert nonce
+    pending = ctl.signer.loads(client.cookies.get("haccp_oauth_pending"))
+    assert pending["sso"] == nonce
+
+
 def test_sso_disabled_without_provider(svc):
     client, _ = make_app(svc)
     start(client)
     assert "/login/sso" not in client.get("/login").text
     assert client.get("/login/sso").status_code == 503
+
+
+def _sso_env(**over):
+    env = {"OAUTH_COOKIE_SECRET": SECRET}
+    env.update(over)
+    return env
+
+
+def test_sso_mode_settings():
+    s = LoginSettings.from_env(_sso_env())
+    assert s.sso_mode == "legacy" and s.sso_app_id == "" and s.sso_app_secret == ""
+    for mode in ("off", "legacy", "OFF "):
+        assert LoginSettings.from_env(_sso_env(SSO_MODE=mode)).sso_mode == mode.strip().lower()
+    with pytest.raises(SettingsError):
+        LoginSettings.from_env(_sso_env(SSO_MODE="on"))
+    s = LoginSettings.from_env(_sso_env(SSO_MODE="strict", SSO_APP_ID="haccp",
+                                        SSO_APP_SECRET="s3cret-value"))
+    assert (s.sso_mode, s.sso_app_id, s.sso_app_secret) == ("strict", "haccp", "s3cret-value")
+    assert "s3cret-value" not in repr(s)
+    for partial in ({"SSO_APP_ID": "haccp"}, {"SSO_APP_SECRET": "s3cret-value"},
+                    {"SSO_APP_ID": "haccp", "SSO_APP_SECRET": "  "}, {}):
+        with pytest.raises(SettingsError) as exc:
+            LoginSettings.from_env(_sso_env(SSO_MODE="strict", **partial))
+        assert "s3cret-value" not in str(exc.value)
+
+
+def test_sso_provider_url_must_be_https_or_loopback():
+    for ok in ("https://sso.example.com", "http://localhost:8001", "http://127.0.0.1",
+               "http://[::1]:9000"):
+        assert LoginSettings.from_env(_sso_env(SSO_PROVIDER_URL=ok)).sso_provider_url == ok
+    for bad in ("http://sso.example.com", "ftp://localhost", "sso.example.com",
+                "https://", "https://sso.example.com/?a=1"):
+        with pytest.raises(SettingsError):
+            LoginSettings.from_env(_sso_env(SSO_PROVIDER_URL=bad))
+
+
+def test_sso_mode_off_hides_sso_and_keeps_password(svc):
+    validate = {"tok": {"email": "ann@x.fr"}}.get
+    settings = LoginSettings(cookie_secret=SECRET, sso_provider_url="https://sso.example.com",
+                             sso_mode="off")
+    client, _ = make_app(svc, settings, sso_validator=validate)
+    start(client)
+    assert "/login/sso" not in client.get("/login").text
+    assert client.get("/login/sso").status_code == 404
+    assert client.get("/login/sso/callback", params={"token": "tok"}).status_code == 404
+    r = login(client)
+    assert r.status_code == 303 and r.headers["location"] == "/oauth/consent"
 
 
 def test_client_name_is_escaped(svc):

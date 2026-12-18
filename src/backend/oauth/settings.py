@@ -29,6 +29,34 @@ def _truthy(value) -> bool:
     return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+SSO_MODES = ("off", "legacy", "strict")
+
+
+def parse_sso_mode(value) -> str:
+    """Unset means ``legacy``, the behaviour before SSO_MODE existed."""
+    mode = (value or "").strip().lower() or "legacy"
+    if mode not in SSO_MODES:
+        raise SettingsError("SSO_MODE must be one of: off, legacy, strict")
+    return mode
+
+
+def validate_sso_provider_url(value: str) -> str:
+    """Empty is allowed. Otherwise HTTPS, or HTTP on a loopback host (Req 11.4)."""
+    url = (value or "").strip()
+    if not url:
+        return ""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError as exc:
+        raise SettingsError("SSO_PROVIDER_URL is not a valid URL") from exc
+    if not host or parts.query or parts.fragment or parts.username or parts.password:
+        raise SettingsError("SSO_PROVIDER_URL must be a plain base URL")
+    if parts.scheme != "https" and not (parts.scheme == "http" and host in _LOOPBACK):
+        raise SettingsError("SSO_PROVIDER_URL must be an HTTPS URL or a loopback address")
+    return url
+
+
 def normalize_base_url(value: str) -> str:
     base = (value or "").strip().rstrip("/")
     if not base:

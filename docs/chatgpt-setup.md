@@ -62,6 +62,10 @@ After you approve, ChatGPT stores the connection. Access tokens are short-lived 
 
 Paste or attach the content of `docs/chatgpt-instructions.md` in the ChatGPT instructions that apply to the connector's conversations. These instructions help ChatGPT behave consistently. They are a behavioral aid only. The guarantees (validation, permissions, compliance evaluation, audit) are enforced by the server.
 
+## Quick start prompt (paste once, French)
+
+To configure ChatGPT on a smartphone (for example Android) without editing project instructions, paste the ready-made start prompt once at the beginning of a new conversation. It checks the connector, guides sign-in, loads your establishment and lists today's controls. See [`chatgpt-prompt-demarrage.md`](chatgpt-prompt-demarrage.md).
+
 ## Revoke access
 
 Either of these ends ChatGPT's access. The server checks the grant on every request, so revocation applies on the next call.

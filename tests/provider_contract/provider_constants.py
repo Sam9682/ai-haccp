@@ -1,0 +1,7 @@
+"""Shared identifiers for the provider contract tests."""
+APP = "haccp"
+CREDENTIAL = "haccp-validation-secret"
+RETURN_URI = "https://haccp.example.test/login/sso/callback"
+OTHER_APP = "other"
+OTHER_CREDENTIAL = "other-validation-secret"
+OTHER_URI = "https://other.example.test/cb"

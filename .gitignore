@@ -49,6 +49,7 @@ static/uploads/
 ssl/
 
 # IDE files
+.kiro/
 .vscode/
 .idea/
 *.swp
