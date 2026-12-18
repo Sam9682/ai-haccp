@@ -12,6 +12,7 @@ import AIChat from './pages/AIChat';
 import Help from './pages/Help';
 import MaterialReception from './pages/MaterialReception';
 import Configuration from './pages/Configuration';
+import UserManagement from './pages/UserManagement';
 import Layout from './components/Layout';
 import { AuthProvider, useAuth } from './services/AuthContext';
 import { LanguageProvider } from './contexts/LanguageContext';
@@ -28,14 +29,18 @@ const theme = createTheme({
   },
 });
 
-function ProtectedRoute({ children }) {
+function ProtectedRoute({ children, adminOnly = false }) {
   const { user, loading } = useAuth();
-  
   if (loading) {
     return <div>Loading...</div>;
   }
-  
-  return user ? children : <Navigate to="/login" />;
+  if (!user) {
+    return <Navigate to="/login" />;
+  }
+  if (adminOnly && user.role !== 'admin') {
+    return <Navigate to="/" />;
+  }
+  return children;
 }
 
 function App() {
@@ -108,6 +113,13 @@ function App() {
               <ProtectedRoute>
                 <Layout>
                   <Configuration />
+                </Layout>
+              </ProtectedRoute>
+            } />
+            <Route path="/admin/users" element={
+              <ProtectedRoute adminOnly>
+                <Layout>
+                  <UserManagement />
                 </Layout>
               </ProtectedRoute>
             } />

@@ -166,6 +166,8 @@ def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(securit
     user = db.query(User).filter(User.id == user_id).first()
     if user is None:
         raise HTTPException(status_code=401, detail="User not found")
+    if user.is_active is False:
+        raise HTTPException(status_code=401, detail="Account disabled")
     return user
 
 def ensure_admin_user(db: Session):
@@ -231,6 +233,8 @@ async def login(credentials: UserLogin, db: Session = Depends(get_db)):
     
     if not password_valid:
         raise HTTPException(status_code=401, detail="Invalid credentials")
+    if getattr(user, "is_active", True) is False:
+        raise HTTPException(status_code=403, detail="Account disabled")
     
     access_token = jwt.encode(
         {"sub": str(user.id), "org": user.organization_id,
@@ -1162,6 +1166,105 @@ async def debug_sso(token: str = None):
             "error": str(e),
             "status": "failed"
         }
+
+# ---------------------------------------------------------------------------
+# Admin user management. Every query is scoped to the admin's own organization.
+# ---------------------------------------------------------------------------
+ADMIN_USER_ROLES = ("admin", "manager", "user")
+
+
+def _check_role(role: str) -> str:
+    if role not in ADMIN_USER_ROLES:
+        raise HTTPException(status_code=422, detail=f"Role must be one of: {', '.join(ADMIN_USER_ROLES)}")
+    return role
+
+
+def _get_org_user(db: Session, admin: User, user_id: int) -> User:
+    target = db.query(User).filter(
+        User.id == user_id, User.organization_id == admin.organization_id
+    ).first()
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    return target
+
+
+def _other_active_admins(db: Session, admin: User, excluding_id: int) -> int:
+    return db.query(User).filter(
+        User.organization_id == admin.organization_id,
+        User.role == "admin",
+        User.is_active.is_(True),
+        User.id != excluding_id,
+    ).count()
+
+
+@app.get("/admin/users", response_model=List[UserResponse])
+async def admin_list_users(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    return db.query(User).filter(User.organization_id == admin.organization_id).order_by(User.id).all()
+
+
+@app.post("/admin/users", response_model=UserResponse, status_code=201)
+async def admin_create_user(payload: AdminUserCreate, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    _check_role(payload.role)
+    if db.query(User).filter(User.email == payload.email).first():
+        raise HTTPException(status_code=409, detail="A user with this email already exists")
+    new_user = User(
+        email=payload.email,
+        password_hash=pwd_context.hash(payload.password),
+        name=payload.name,
+        role=payload.role,
+        organization_id=admin.organization_id,
+        is_active=payload.is_active,
+    )
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+    return new_user
+
+
+@app.put("/admin/users/{user_id}", response_model=UserResponse)
+async def admin_update_user(user_id: int, payload: AdminUserUpdate, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    target = _get_org_user(db, admin, user_id)
+    data = payload.dict(exclude_unset=True)
+    if "role" in data:
+        _check_role(data["role"])
+    demoting = target.role == "admin" and (data.get("role", "admin") != "admin" or data.get("is_active", True) is False)
+    if demoting and _other_active_admins(db, admin, target.id) == 0:
+        raise HTTPException(status_code=409, detail="The organization must keep at least one active admin")
+    if "email" in data and data["email"] != target.email:
+        if db.query(User).filter(User.email == data["email"]).first():
+            raise HTTPException(status_code=409, detail="A user with this email already exists")
+        target.email = data["email"]
+    if data.get("name") is not None:
+        target.name = data["name"]
+    if "role" in data:
+        target.role = data["role"]
+    if data.get("is_active") is not None:
+        target.is_active = data["is_active"]
+    if data.get("password"):
+        target.password_hash = pwd_context.hash(data["password"])
+    db.commit()
+    db.refresh(target)
+    return target
+
+
+@app.delete("/admin/users/{user_id}", status_code=204)
+async def admin_delete_user(user_id: int, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    if user_id == admin.id:
+        raise HTTPException(status_code=409, detail="You cannot delete your own account")
+    target = _get_org_user(db, admin, user_id)
+    if target.role == "admin" and _other_active_admins(db, admin, target.id) == 0:
+        raise HTTPException(status_code=409, detail="The organization must keep at least one active admin")
+    try:
+        db.delete(target)
+        db.commit()
+    except DBAPIError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="This user has recorded data and cannot be deleted. Deactivate the account instead.",
+        )
+    return Response(status_code=204)
+
 
 if __name__ == "__main__":
     import uvicorn

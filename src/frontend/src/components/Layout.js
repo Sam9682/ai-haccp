@@ -25,6 +25,7 @@ import {
   LocalShipping as ReceptionIcon,
   Help as HelpIcon,
   Settings as SettingsIcon,
+  People as PeopleIcon,
   Logout as LogoutIcon
 } from '@mui/icons-material';
 import { useNavigate, useLocation } from 'react-router-dom';
@@ -53,6 +54,7 @@ export default function Layout({ children }) {
     { text: t('aiChat', language), icon: <AIIcon />, path: '/ai-chat' },
     { text: t('usageReport', language), icon: <AssessmentIcon />, path: '/usage-report' },
     ...(user?.role === 'admin' ? [{ text: t('configuration', language), icon: <SettingsIcon />, path: '/configuration' }] : []),
+    ...(user?.role === 'admin' ? [{ text: t('userManagement', language), icon: <PeopleIcon />, path: '/admin/users' }] : []),
     { text: t('help', language), icon: <HelpIcon />, path: '/help' },
   ];
 
