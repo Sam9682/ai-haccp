@@ -239,6 +239,7 @@ services:
         REACT_APP_HTTP_PORT2: ${HTTP_PORT2:-9002}
         REACT_APP_API_URL: /api
         PUBLIC_URL: ${APP_BASE_PATH:-}
+        REACT_APP_SSO_URL: ${REACT_APP_SSO_URL:-https://agentic-ai-plateform.com}
     environment:
       REACT_APP_API_URL: /api
       REACT_APP_HTTP_PORT2: ${HTTP_PORT2:-9002}

@@ -5,12 +5,14 @@ WORKDIR /app
 # Accept build arguments
 ARG REACT_APP_HTTP_PORT2
 ARG REACT_APP_API_URL
+ARG REACT_APP_SSO_URL
 # URL prefix when served behind a path-based reverse proxy (empty = root).
 ARG PUBLIC_URL=
 
 # Set environment variables for build
 ENV REACT_APP_HTTP_PORT2=$REACT_APP_HTTP_PORT2
 ENV REACT_APP_API_URL=$REACT_APP_API_URL
+ENV REACT_APP_SSO_URL=$REACT_APP_SSO_URL
 ENV PUBLIC_URL=$PUBLIC_URL
 
 COPY package*.json ./
