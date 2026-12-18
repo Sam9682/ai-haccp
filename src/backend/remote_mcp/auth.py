@@ -68,8 +68,10 @@ def protected_resource_metadata_url(public_base_url: str) -> str:
     return public_base_url.rstrip("/") + "/.well-known/oauth-protected-resource"
 
 
-def www_authenticate(public_base_url: str) -> str:
-    return f'Bearer resource_metadata="{protected_resource_metadata_url(public_base_url)}"'
+def www_authenticate(public_base_url: str, resource_metadata_url: Optional[str] = None) -> str:
+    """Challenge naming the PUBLIC metadata URL, never an internal or legacy-port address."""
+    url = resource_metadata_url or protected_resource_metadata_url(public_base_url)
+    return f'Bearer resource_metadata="{url}"'
 
 
 # --------------------------------------------------------------------------- database access
@@ -260,10 +262,11 @@ class AuthMiddleware:
         authenticator: Authenticator,
         public_base_url: str,
         protected_prefixes: Iterable[str] = ("/mcp",),
+        resource_metadata_url: Optional[str] = None,
     ):
         self.app = app
         self.authenticator = authenticator
-        self.challenge = www_authenticate(public_base_url)
+        self.challenge = www_authenticate(public_base_url, resource_metadata_url)
         self.prefixes = tuple(protected_prefixes)
 
     def _is_protected(self, path: str) -> bool:

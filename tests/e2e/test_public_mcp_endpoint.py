@@ -1,10 +1,14 @@
 """End-to-end MCP protocol test against the PUBLIC endpoint (through nginx and TLS).
 
-    MCP_E2E_BASE_URL=https://agentic-ai-plateform.com:6232 \
+    MCP_E2E_ORIGIN=https://agentic-ai-plateform.com MCP_E2E_PREFIX=/admin/ai-haccp \
     MCP_E2E_TOKEN=<access token>  pytest tests/e2e/test_public_mcp_endpoint.py -v
 
+Everything goes through the centralized HTTPS reverse proxy on port 443:
+  MCP            <origin><prefix>/mcp
+  resource meta  <origin>/.well-known/oauth-protected-resource<prefix>/mcp
+  AS meta        <origin>/.well-known/oauth-authorization-server
 Without MCP_E2E_TOKEN only the unauthenticated checks run. The token is a real access
-token for the deployed stack (issued by the auth service; audience <base>/mcp).
+token for the deployed stack (issued by the auth service; audience <origin><prefix>/mcp).
 Standard library only, so it runs on any host. Nothing here writes data: the tools
 called are read-only.
 """
@@ -17,7 +21,14 @@ import urllib.request
 
 import pytest
 
-BASE = os.environ.get("MCP_E2E_BASE_URL", "https://agentic-ai-plateform.com:6232").rstrip("/")
+ORIGIN = os.environ.get("MCP_E2E_ORIGIN", "https://agentic-ai-plateform.com").rstrip("/")
+PREFIX = os.environ.get("MCP_E2E_PREFIX", "/admin/ai-haccp").rstrip("/")
+BASE = ORIGIN  # requests use absolute paths from the origin
+APP = ORIGIN + PREFIX
+MCP_PATH = PREFIX + "/mcp"
+RESOURCE = ORIGIN + MCP_PATH
+PRM_PATH = "/.well-known/oauth-protected-resource" + MCP_PATH
+PRM_URL = ORIGIN + PRM_PATH
 TOKEN = os.environ.get("MCP_E2E_TOKEN", "").strip()
 CTX = ssl.create_default_context()
 ACCEPT = "application/json, text/event-stream"
@@ -59,7 +70,7 @@ def http(method, path, body=None, headers=None, token=None):
 
 def rpc(method, params=None, token=TOKEN, rid=1):
     status, headers, raw = http(
-        "POST", "/mcp", {"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}},
+        "POST", MCP_PATH, {"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}},
         {"Accept": ACCEPT}, token)
     return status, headers, json.loads(raw) if raw else None
 
@@ -73,43 +84,45 @@ INIT = {"protocolVersion": "2025-03-26", "capabilities": {},
 @pytest.mark.parametrize("method", ["GET", "POST"])
 def test_mcp_never_reaches_the_spa(method):
     body = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": INIT} if method == "POST" else None
-    status, headers, raw = http(method, "/mcp", body, {"Accept": ACCEPT})
+    status, headers, raw = http(method, MCP_PATH, body, {"Accept": ACCEPT})
     assert status == 401
     assert "text/html" not in headers.get("Content-Type", "")
     assert b"<html" not in raw.lower() and b"<!doctype" not in raw.lower()
     challenge = headers.get("WWW-Authenticate", "")
-    assert challenge.startswith("Bearer") and f'resource_metadata="{BASE}/.well-known/oauth-protected-resource"' in challenge
+    assert challenge == f'Bearer resource_metadata="{PRM_URL}"'
+    assert "6232" not in challenge
 
 
 def test_garbage_token_is_401():
-    status, headers, _ = http("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+    status, headers, _ = http("POST", MCP_PATH, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
                               {"Accept": ACCEPT}, token="not.a.jwt")
     assert status == 401 and "WWW-Authenticate" in headers
 
 
 def test_protected_resource_metadata():
-    for path in ("/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"):
-        status, headers, raw = http("GET", path)
-        assert status == 200 and headers["Content-Type"].startswith("application/json")
-        doc = json.loads(raw)
-        assert doc["resource"] == f"{BASE}/mcp"
-        assert doc["authorization_servers"] == [BASE]
+    status, headers, raw = http("GET", PRM_PATH)
+    assert status == 200 and headers["Content-Type"].startswith("application/json")
+    doc = json.loads(raw)
+    assert doc["resource"] == RESOURCE
+    assert doc["authorization_servers"] == [ORIGIN]
+    assert "6232" not in raw.decode()
 
 
 def test_authorization_server_metadata_and_pkce_s256():
     status, headers, raw = http("GET", "/.well-known/oauth-authorization-server")
     assert status == 200 and headers["Content-Type"].startswith("application/json")
     doc = json.loads(raw)
-    assert doc["issuer"] == BASE
+    assert doc["issuer"] == ORIGIN
     assert doc["code_challenge_methods_supported"] == ["S256"]
+    assert "6232" not in raw.decode()
     for key in ("authorization_endpoint", "token_endpoint", "jwks_uri"):
-        assert doc[key].startswith(BASE + "/")
+        assert doc[key].startswith(ORIGIN + "/") and ":" not in doc[key].split("/")[2], key
     status, headers, raw = http("GET", doc["jwks_uri"].replace(BASE, ""))
     assert status == 200 and json.loads(raw)["keys"]
 
 
 def test_no_wildcard_cors_with_credentials_and_no_duplicates():
-    for path in ("/mcp", "/.well-known/oauth-protected-resource", "/oauth/jwks.json"):
+    for path in (MCP_PATH, PRM_PATH, PREFIX + "/oauth/jwks.json"):
         status, headers, _ = http("GET", path, headers={"Origin": "https://chatgpt.com"})
         assert headers.get("Access-Control-Allow-Origin") != "*", path
         assert "Access-Control-Allow-Credentials" not in headers, path
@@ -118,11 +131,11 @@ def test_no_wildcard_cors_with_credentials_and_no_duplicates():
 # -- existing functionality is untouched --------------------------------------------
 
 def test_spa_and_rest_api_still_served():
-    status, headers, raw = http("GET", "/")
+    status, headers, raw = http("GET", PREFIX + "/")
     assert status == 200 and "text/html" in headers["Content-Type"]
-    status, headers, raw = http("GET", "/login")
+    status, headers, raw = http("GET", PREFIX + "/login")
     assert status == 200 and "text/html" in headers["Content-Type"]
-    status, headers, raw = http("GET", "/api/health")
+    status, headers, raw = http("GET", PREFIX + "/api/health")
     assert status == 200 and "application/json" in headers["Content-Type"]
 
 
@@ -136,8 +149,8 @@ def _claims(token):
 @needs_token
 def test_token_audience_and_issuer_match_the_public_url():
     claims = _claims(TOKEN)
-    assert claims["aud"] == f"{BASE}/mcp"
-    assert claims["iss"] == BASE
+    assert claims["aud"] == RESOURCE
+    assert claims["iss"] == ORIGIN
 
 
 @needs_token
@@ -148,7 +161,7 @@ def test_initialize_then_tools_list():
     assert body["result"]["serverInfo"]["name"] == "ai-haccp"
     assert "tools" in body["result"]["capabilities"]
 
-    status, _, _ = http("POST", "/mcp", {"jsonrpc": "2.0", "method": "notifications/initialized"},
+    status, _, _ = http("POST", MCP_PATH, {"jsonrpc": "2.0", "method": "notifications/initialized"},
                         {"Accept": ACCEPT}, TOKEN)
     assert status in (200, 202)
 

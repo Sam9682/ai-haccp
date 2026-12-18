@@ -119,7 +119,7 @@ New record tables (`corrective_actions`, `record_corrections`, `audit_events`, `
 ## Request path of an MCP call
 
 1. nginx forwards `POST /mcp` to `mcp-server`.
-2. `AuthMiddleware` reads the bearer token and validates signature, `iss`, `aud` and `exp`. It then calls `auth_grant_status` so a revoked grant or an inactive user fails on the next request. Any failure returns HTTP 401 with `WWW-Authenticate: Bearer resource_metadata="<PUBLIC_BASE_URL>/.well-known/oauth-protected-resource"` before any tool code runs. No static token is accepted.
+2. `AuthMiddleware` reads the bearer token and validates signature, `iss`, `aud` and `exp`. It then calls `auth_grant_status` so a revoked grant or an inactive user fails on the next request. Any failure returns HTTP 401 with `WWW-Authenticate: Bearer resource_metadata="<MCP_RESOURCE_METADATA_URL>"` (default `<PUBLIC_BASE_URL>/.well-known/oauth-protected-resource`) before any tool code runs. No static token is accepted.
 3. The middleware loads memberships, builds the `TenantContext`, and applies the per-user rate limit through the `rate_limits` table (HTTP 429 with `Retry-After`).
 4. `dispatch` checks the scope, validates the arguments against the tool's JSON Schema (`additionalProperties: false`, no tenant or operator field), resolves the establishment, checks the Role, and runs the handler inside `unit_of_work`. Write tools run through `run_idempotent`.
 5. The result is returned as `structuredContent` plus a one-line French summary. Usage goes to `usage_logs` and to the metrics.

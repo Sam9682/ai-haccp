@@ -85,6 +85,11 @@ def build_router(service: OAuthService, begin_login: Optional[BeginLogin] = None
     async def metadata():
         return JSONResponse(service.metadata(), headers={"Cache-Control": "public, max-age=300"})
 
+    # RFC 8414: an issuer with a path component is discovered at the well-known path plus
+    # that path. Same document, so both discovery forms work behind the platform proxy.
+    for extra in service.settings.issuer_metadata_paths[1:]:
+        router.add_api_route(extra, metadata, methods=["GET"])
+
     @router.get("/oauth/jwks.json")
     async def jwks():
         return JSONResponse(service.jwks(), headers={"Cache-Control": "public, max-age=300"})

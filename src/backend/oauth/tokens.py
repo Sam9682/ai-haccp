@@ -9,6 +9,7 @@ import jwt
 from jwt import InvalidTokenError
 
 from .keys import KeySet
+from .settings import PublicUrls
 
 ALGORITHM = "ES256"
 
@@ -87,11 +88,9 @@ class TokenService:
     @classmethod
     def from_env(cls, environ=None) -> "TokenService":
         env = environ if environ is not None else os.environ
-        base = env.get("PUBLIC_BASE_URL", "").rstrip("/")
-        if not base:
-            raise ValueError("PUBLIC_BASE_URL is not set")
+        urls = PublicUrls.from_env(env)
         return cls(
-            KeySet.from_env(env), issuer=base, audience=resource_audience(base),
+            KeySet.from_env(env), issuer=urls.issuer, audience=urls.audience,
             access_ttl_seconds=access_token_ttl_seconds(env),
         )
 

@@ -1,6 +1,87 @@
 # Fix: remote MCP endpoint not reachable (ChatGPT integration)
 
-Public endpoint: `https://agentic-ai-plateform.com:6232/mcp`
+## Current setup: centralized HTTPS reverse proxy, port 443
+
+The legacy public port 6232 is gone from everything the server advertises. Public identifiers:
+
+| Item | Value | Variable |
+| --- | --- | --- |
+| MCP resource identifier and token `aud` | `https://agentic-ai-plateform.com/admin/ai-haccp/mcp` | `MCP_PUBLIC_RESOURCE_URL`, `OAUTH_TOKEN_AUDIENCE` |
+| OAuth issuer | `https://agentic-ai-plateform.com` | `OAUTH_ISSUER` |
+| Resource metadata URL (in `WWW-Authenticate`) | `https://agentic-ai-plateform.com/.well-known/oauth-protected-resource/admin/ai-haccp/mcp` | `MCP_RESOURCE_METADATA_URL` |
+| Authorization server metadata | `https://agentic-ai-plateform.com/.well-known/oauth-authorization-server` | derived from the issuer |
+| OAuth endpoints, exports | `https://agentic-ai-plateform.com/admin/ai-haccp/oauth/...` | `PUBLIC_BASE_URL` |
+
+Challenge returned for an unauthenticated MCP request (HTTP 401):
+
+```
+WWW-Authenticate: Bearer resource_metadata="https://agentic-ai-plateform.com/.well-known/oauth-protected-resource/admin/ai-haccp/mcp"
+```
+
+### Where port 6232 appeared
+
+- `PUBLIC_BASE_URL=https://agentic-ai-plateform.com:6232` in `.env` (the root of every advertised
+  URL: issuer, `aud`, `resource_metadata`, OAuth endpoints, export links). Already replaced by the
+  prefix form, but the running containers still carried the old value.
+- Docs, `tests/e2e` default URL and the compose project name `ai-haccp-1-6232` (an internal Docker
+  name, not advertised).
+- No source file hardcodes it. The server now refuses any advertised URL with a port other than 443
+  (loopback excepted), so it cannot come back through configuration.
+
+### Internal versus advertised addresses
+
+Internal: `mcp-server:8001`, `auth:8002`, `api:9001`, `frontend:9002`, nginx `80/443` inside the
+Docker network. Unchanged. Advertised URLs come only from the variables above and never from
+request headers (`Host`, `X-Forwarded-*`), which a client could forge. Defaults when only
+`PUBLIC_BASE_URL` is set: issuer = base, resource = audience = `<base>/mcp`, metadata =
+`<base>/.well-known/oauth-protected-resource`. `OAUTH_TOKEN_AUDIENCE` must equal
+`MCP_PUBLIC_RESOURCE_URL`; startup fails otherwise, so resource identifier, OAuth `resource`
+parameter, token `aud` and MCP validation cannot diverge.
+
+### Action required on the centralized reverse proxy (outside this repository)
+
+Two discovery URLs live at the domain root, outside the `/admin/ai-haccp` prefix. Today the
+platform proxy sends them to the platform application, which answers 404 HTML. Add routes, without
+authentication, without the SPA fallback, without stripping the path, to this application's nginx
+(`ai-haccp-frontend-component`):
+
+- `PathPrefix(/.well-known/oauth-protected-resource/admin/ai-haccp)` and
+  `Path(/.well-known/oauth-authorization-server)`, with higher priority than the platform catch-all.
+- Forward `Authorization` and return `WWW-Authenticate` unchanged.
+- Trust and set `X-Forwarded-*` only at the proxy. This repository's nginx accepts `X-Forwarded-For`
+  only from private ranges (`set_real_ip_from`, `conf/nginx.conf.template`) and uvicorn trusts
+  `--proxy-headers` only from `FORWARDED_ALLOW_IPS` (default `127.0.0.1`).
+
+### Impact of the issuer and audience migration
+
+- Access tokens (15 min) issued with the old issuer/audience fail validation (401 with the new
+  challenge). Clients refresh or re-authorize.
+- Refresh tokens and grants are stored by hash and bound to the client, not to the audience, so a
+  refresh returns a token with the new issuer and audience. No data migration.
+- Registered clients (DCR and preregistered) stay valid: client ids and redirect URIs are unchanged.
+- Clients that cached the old metadata (ChatGPT connector) must refresh discovery. If the connector
+  keeps the old resource, remove and add it again.
+- Signing keys and `kid` are unchanged, so the JWKS does not change.
+- Rollback: restore the previous variables and recreate `mcp-server`, `auth`.
+
+### Verify after deployment
+
+```bash
+curl -si -X POST https://agentic-ai-plateform.com/admin/ai-haccp/mcp -H 'Accept: application/json, text/event-stream' -d '{}'   # 401 + new challenge
+curl -si https://agentic-ai-plateform.com/.well-known/oauth-protected-resource/admin/ai-haccp/mcp   # 200 JSON
+curl -si https://agentic-ai-plateform.com/.well-known/oauth-authorization-server                       # 200 JSON
+MCP_E2E_TOKEN=<token> pytest tests/e2e/test_public_mcp_endpoint.py --noconftest
+pytest tests/test_public_discovery.py                                                                  # offline regression
+```
+
+The sections below describe the earlier fix for the nginx routing and are kept for history.
+Their `:6232` URLs are obsolete.
+
+---
+
+# Earlier fix: nginx routing (historical)
+
+Previous public endpoint: `https://agentic-ai-plateform.com:6232/mcp` (obsolete)
 
 ## Root cause
 

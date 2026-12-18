@@ -43,7 +43,8 @@ Compose uses `:?` checks, so a missing required variable stops `docker compose u
 |----------|---------|---------|
 | `POSTGRES_ADMIN_PASSWORD` (`POSTGRES_ADMIN_USER`, default `haccp_admin`) | postgres, backup | Bootstrap administrator. No application service uses it. |
 | `HACCP_OWNER_PASSWORD`, `HACCP_APP_PASSWORD`, `HACCP_AUTH_PASSWORD` | postgres, migrate, services | Passwords of the three database roles. |
-| `PUBLIC_BASE_URL` | mcp-server, auth | Public HTTPS base URL. All OAuth metadata URLs derive from it. |
+| `PUBLIC_BASE_URL` | mcp-server, auth | Public HTTPS base URL (port 443). OAuth endpoint URLs derive from it. |
+| `OAUTH_ISSUER`, `MCP_PUBLIC_RESOURCE_URL`, `MCP_RESOURCE_METADATA_URL`, `OAUTH_TOKEN_AUDIENCE` | mcp-server, auth | Optional public identifiers behind a path-prefixed proxy; default from `PUBLIC_BASE_URL`. See `docs/MCP_ENDPOINT_FIX.md`. |
 | `OAUTH_SIGNING_KEYS` | mcp-server, auth | PEM signing keys. The first signs, all verify. |
 | `OAUTH_COOKIE_SECRET` | auth | Secret for login session cookies. |
 | `METRICS_TOKEN` | mcp-server | Bearer token for `/metrics`. |

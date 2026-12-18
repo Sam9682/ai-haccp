@@ -45,7 +45,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from oauth.settings import SUPPORTED_SCOPES, normalize_base_url
+from oauth.settings import SUPPORTED_SCOPES, PublicUrls, SettingsError
 from oauth.tokens import TokenService
 from services import exports as _exports
 from services import uow as _uow
@@ -113,10 +113,11 @@ def check_ready(engine, expected_head: Callable[[], str]) -> Optional[str]:
     return None if current == head else "migration_not_at_head"
 
 
-def protected_resource_metadata(tokens: TokenService, public_base_url: str) -> dict:
+def protected_resource_metadata(urls: PublicUrls) -> dict:
+    """RFC 9728 document. ``resource`` is the exact public MCP URL, equal to the token audience."""
     return {
-        "resource": tokens.audience,
-        "authorization_servers": [public_base_url],
+        "resource": urls.resource,
+        "authorization_servers": [urls.issuer],
         "scopes_supported": list(SUPPORTED_SCOPES),
         "bearer_methods_supported": ["header"],
     }
@@ -166,7 +167,8 @@ def create_app(
     role_guard: Optional[Callable] = None,
 ) -> Starlette:
     env = environ if environ is not None else os.environ
-    base = normalize_base_url(env.get("PUBLIC_BASE_URL", ""))
+    urls = PublicUrls.from_env(env)
+    base = urls.base_url
     origins = parse_cors_origins(env.get("CORS_ALLOWED_ORIGINS"))
 
     engine = engine if engine is not None else _uow.get_engine()
@@ -174,6 +176,8 @@ def create_app(
     (role_guard or _uow.check_role_safety)(engine)
 
     tokens = tokens or TokenService.from_env(env)
+    if tokens.audience != urls.resource or tokens.issuer != urls.issuer:
+        raise SettingsError("token issuer/audience do not match OAUTH_ISSUER/MCP_PUBLIC_RESOURCE_URL")
     authenticator = authenticator or Authenticator(tokens, SqlAuthStore(engine))
     dispatcher = dispatcher or Dispatcher(engine=engine)
     head_fn = expected_head or alembic_head
@@ -202,7 +206,7 @@ def create_app(
         return Response(body, media_type=content_type)
 
     async def resource_metadata(_request: Request):
-        return JSONResponse(protected_resource_metadata(tokens, base))
+        return JSONResponse(protected_resource_metadata(urls), headers={"Cache-Control": "public, max-age=300"})
 
     async def health(_request: Request):
         return JSONResponse({"status": "ok"})
@@ -250,9 +254,10 @@ def create_app(
 
     routes = [
         Route("/mcp", endpoint=McpEndpoint()),
-        Route("/.well-known/oauth-protected-resource", resource_metadata, methods=["GET"]),
-        # RFC 9728 section 3.1: the resource path is appended for a resource at /mcp.
-        Route("/.well-known/oauth-protected-resource/mcp", resource_metadata, methods=["GET"]),
+        # RFC 9728 section 3.1: the resource path is appended to the well-known segment,
+        # e.g. /.well-known/oauth-protected-resource/admin/ai-haccp/mcp for a public MCP URL
+        # behind a path prefix. The legacy short forms stay available.
+        *[Route(path, resource_metadata, methods=["GET"]) for path in urls.metadata_paths],
         Route("/health", health, methods=["GET"]),
         Route("/ready", ready, methods=["GET"]),
         Route("/metrics", metrics_route, methods=["GET"]),
@@ -272,6 +277,7 @@ def create_app(
             AuthMiddleware,
             authenticator=authenticator,
             public_base_url=base,
+            resource_metadata_url=urls.resource_metadata_url,
             protected_prefixes=("/mcp", "/exports"),
         ),
     ]
