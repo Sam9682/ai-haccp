@@ -32,7 +32,7 @@ Configuration variables are documented in [.env.example](.env.example).
 ### Run and test
 
 ```bash
-docker compose up -d                      # MCP stack (nginx, mcp-server, auth, api, postgres, migrate, backup)
+docker compose up -d                      # MCP stack (frontend-component (nginx), mcp-server, auth, api, postgres, migrate, backup)
 docker compose --profile frontend up -d   # same, plus the legacy React frontend
 make acceptance                           # acceptance suite T01-T24, REST regression, coverage
 ```

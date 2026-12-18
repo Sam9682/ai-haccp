@@ -1,0 +1,2 @@
+passlib[bcrypt]
+bcrypt<5
