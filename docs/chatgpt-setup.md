@@ -83,6 +83,7 @@ You can also remove the connector in ChatGPT, but that does not by itself revoke
 | `ACCESS_DENIED` naming a scope | The scope was not approved | Revoke the access, connect again, and tick the scope. |
 | `ACCESS_DENIED` with a Role reason | Your Role does not allow the action in that establishment | Ask a Manager or Client_Admin, or request a different Role. |
 | `ACCESS_DENIED` with `ESTABLISHMENT_REQUIRED` | You belong to several establishments and none was named | Name the establishment in your request. |
+| `ACCESS_DENIED` with `NO_ESTABLISHMENT_MEMBERSHIP` | Your account has no reachable establishment, or the organization has none yet | Ask a Client_Admin to attach you to an establishment, or to create one (`create_establishment`). |
 | `MISSING_CONFIGURATION` | The establishment lacks equipment, thresholds or other configuration | Complete the configuration through the first-use onboarding. |
 | Connector cannot be created or the sign-in page shows a redirect error | The client or redirect URI is not registered on the server | Ask the administrator to check `OAUTH_PREREGISTERED_CLIENTS` or `OAUTH_DCR_ENABLED`. |
 | Server unavailable | Network or server failure | The recording is not confirmed. Retry later and check the daily status before assuming anything was saved. |

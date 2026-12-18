@@ -148,15 +148,16 @@ def _page(title: str, body: str, status: int = 200, headers: Optional[dict] = No
 
 
 def render_login(csrf: str, client_name: str, *, error: str = "", sso: bool = False,
-                 status: int = 200, headers: Optional[dict] = None) -> HTMLResponse:
+                 status: int = 200, headers: Optional[dict] = None, prefix: str = "") -> HTMLResponse:
     e = html.escape
     err = f'<p class="err" role="alert">{e(error)}</p>' if error else ""
-    sso_link = '<p><a href="/login/sso">Se connecter avec le SSO</a></p>' if sso else ""
+    sso_link = (f'<p><a href="{e(prefix)}/login/sso">Se connecter avec le SSO</a></p>' if sso else "")
     body = (f"<p>L'application <strong>{e(client_name)}</strong> demande l'accès à votre compte.</p>{err}"
-            '<form method="post" action="/login">'
+            f'<form method="post" action="{e(prefix)}/login">'
             f'<input type="hidden" name="csrf" value="{e(csrf)}">'
             '<label for="username">Adresse e-mail</label>'
-            '<input id="username" name="username" type="text" autocomplete="username" required maxlength="255">'
+            '<input id="username" name="username" type="text" inputmode="email" autocomplete="username" '
+            'autocapitalize="none" autocorrect="off" spellcheck="false" required maxlength="255">'
             '<label for="password">Mot de passe</label>'
             '<input id="password" name="password" type="password" autocomplete="current-password" required maxlength="1024">'
             f'<button type="submit">Se connecter</button></form>{sso_link}')
@@ -164,7 +165,7 @@ def render_login(csrf: str, client_name: str, *, error: str = "", sso: bool = Fa
 
 
 def render_consent(csrf: str, request: AuthorizationRequest,
-                   headers: Optional[dict] = None) -> HTMLResponse:
+                   headers: Optional[dict] = None, prefix: str = "") -> HTMLResponse:
     e = html.escape
     items = "".join(
         f'<li><label><input type="checkbox" name="scope" value="{e(s)}" checked> '
@@ -172,7 +173,7 @@ def render_consent(csrf: str, request: AuthorizationRequest,
         for s in SUPPORTED_SCOPES if s in request.scopes)
     body = (f"<p>L'application <strong>{e(request.client_name)}</strong> demande l'autorisation d'agir "
             "en votre nom dans AI-HACCP. Décochez les droits que vous ne souhaitez pas accorder.</p>"
-            '<form method="post" action="/oauth/consent">'
+            f'<form method="post" action="{e(prefix)}/oauth/consent">'
             f'<input type="hidden" name="csrf" value="{e(csrf)}">'
             f"<ul>{items}</ul>"
             '<button type="submit" name="decision" value="approve">Autoriser</button>'
@@ -211,6 +212,10 @@ class LoginController:
         self.sso_validator = sso_validator
         self.sso_enabled = sso_validator is not None
         self._secure = service.settings.public_base_url.startswith("https://")
+        self.prefix = service.settings.path("")
+
+    def _path(self, path: str) -> str:
+        return self.prefix + path
 
     # -- helpers --
 
@@ -296,21 +301,34 @@ class LoginController:
     # -- handlers --
 
     def begin_login(self, request: Request, auth_request: AuthorizationRequest) -> Response:
+        """Start the browser login of a validated authorization request.
+
+        The pending transaction is stored in the signed cookie first. With SSO enabled the
+        browser goes to ``/login/sso``, which sends it to the centralized provider: an
+        existing provider session is reused without asking for credentials, otherwise the
+        provider shows its login page and returns to the callback. Without SSO the local
+        login page is used. Both targets are GET pages under the public path prefix; the
+        platform's POST-only ``/login`` API is never the target.
+        """
         state = {"p": request_params(auth_request), "csrf": secrets.token_urlsafe(24)}
+        use_sso = (self.sso_enabled and bool(self.settings.sso_provider_url)
+                   and self.settings.sso_mode != "off")
+        target = self._path("/login/sso" if use_sso else "/login")
         return self._cookie(
-            RedirectResponse("/login", status_code=302, headers=NO_STORE), state)
+            RedirectResponse(target, status_code=302, headers=NO_STORE), state)
 
     def _login_done(self, request: Request, state: dict, who) -> Response:
         state = {"p": state["p"], "csrf": secrets.token_urlsafe(24),
                  "uid": who.user_id, "org": who.organization_id}
-        return self._redirect(request, state, "/oauth/consent")
+        return self._redirect(request, state, self._path("/oauth/consent"))
 
     async def login_get(self, request: Request) -> Response:
         state = self._state(request)
         if state is None:
             return self._expired()
         name = await run_in_threadpool(self._client_name, state)
-        return render_login(state["csrf"], name, sso=self.sso_enabled, headers=NO_STORE)
+        return render_login(state["csrf"], name, sso=self.sso_enabled, headers=NO_STORE,
+                            prefix=self.prefix)
 
     async def login_post(self, request: Request) -> Response:
         state = self._state(request)
@@ -322,12 +340,14 @@ class LoginController:
             return error_page("invalid_request")
         if not self._csrf_ok(state, form):
             return error_page("invalid_request", 403)
-        username = (form.get("username") or "")[:MAX_FIELD]
+        # Mobile keyboards and autofill add leading/trailing spaces (also NBSP) to the e-mail.
+        username = (form.get("username") or "").strip()[:MAX_FIELD]
         password = (form.get("password") or "")[:MAX_FIELD]
         name = await run_in_threadpool(self._client_name, state)
         if not username or not password:
             return render_login(state["csrf"], name, error="Identifiants incorrects.",
-                                sso=self.sso_enabled, status=401, headers=NO_STORE)
+                                sso=self.sso_enabled, status=401, headers=NO_STORE,
+                                prefix=self.prefix)
         outcome, who = await run_in_threadpool(
             self.check_password, username, password, source_address(request))
         if outcome == "ok":
@@ -336,9 +356,11 @@ class LoginController:
             return render_login(
                 state["csrf"], name, sso=self.sso_enabled, status=429,
                 error="Trop de tentatives échouées. Réessayez plus tard.",
-                headers={**NO_STORE, "Retry-After": str(self.throttle.retry_after())})
+                headers={**NO_STORE, "Retry-After": str(self.throttle.retry_after())},
+                prefix=self.prefix)
         return render_login(state["csrf"], name, error="Identifiants incorrects.",
-                            sso=self.sso_enabled, status=401, headers=NO_STORE)
+                            sso=self.sso_enabled, status=401, headers=NO_STORE,
+                            prefix=self.prefix)
 
     async def sso_start(self, request: Request) -> Response:
         if self.settings.sso_mode == "off":
@@ -402,7 +424,7 @@ class LoginController:
             return self._callback_error(429, {"Retry-After": str(self.throttle.retry_after())})
         if outcome != "ok":
             return self._callback_error(401)
-        response = RedirectResponse(SSO_COMPLETE_PATH, status_code=303, headers=CALLBACK_HEADERS)
+        response = RedirectResponse(self._path(SSO_COMPLETE_PATH), status_code=303, headers=CALLBACK_HEADERS)
         response.set_cookie(
             RESULT_COOKIE_NAME,
             self.signer.dumps({"nonce": nonce, "uid": who.user_id, "org": who.organization_id},
@@ -466,7 +488,7 @@ class LoginController:
                            if outcome == "blocked" else (401, "Connexion SSO refusée."))
         return self._cookie(
             render_login(state["csrf"], name, error=message, sso=self.sso_enabled,
-                         status=status, headers=NO_STORE), state)
+                         status=status, headers=NO_STORE, prefix=self.prefix), state)
 
     def _authenticated(self, state: dict) -> bool:
         return isinstance(state.get("uid"), int) and isinstance(state.get("org"), int)
@@ -476,13 +498,14 @@ class LoginController:
         if state is None:
             return self._expired()
         if not self._authenticated(state):
-            return RedirectResponse("/login", status_code=303, headers=NO_STORE)
+            return RedirectResponse(self._path("/login"), status_code=303, headers=NO_STORE)
         try:
             auth_request = await run_in_threadpool(
                 self.service.validate_authorization_request, state["p"])
         except (AuthorizationPageError, AuthorizationRedirectError):
             return error_page("invalid_request")
-        return render_consent(state["csrf"], auth_request, headers=NO_STORE)
+        return render_consent(state["csrf"], auth_request, headers=NO_STORE,
+                              prefix=self.prefix)
 
     def decide(self, state: dict, approve: bool, chosen: list) -> tuple:
         """Re-validate the pending request, then deny or approve it.

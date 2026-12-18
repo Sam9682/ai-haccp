@@ -239,3 +239,62 @@ def test_validate_arguments_nested_path():
     fields = validate_arguments(TOOL_REGISTRY["record_temperatures"].input_schema,
                                 {"idempotency_key": "k", "records": [{"temperature": []}]})
     assert fields and all(set(f) == {"path", "problem"} for f in fields)
+
+
+# ------------------------------------------------------------ establishment resolution errors
+
+
+def test_no_membership_gives_structured_membership_error_not_bare_denial():
+    ran = []
+    d, _ = make({"list_temperature_records": lambda *a: ran.append(1) or {}})
+    res = d.call_tool(make_ctx(memberships=(), estabs=(1,)), "list_temperature_records", {})
+    err = res["structuredContent"]["error"]
+    assert res["isError"] and err["code"] == "ACCESS_DENIED"
+    assert err["details"]["reason"] == "NO_ESTABLISHMENT_MEMBERSHIP"
+    assert err["details"]["required_scope"] == "haccp.records.read"
+    assert err["details"]["request_id"]
+    assert err["message"] != "Accès refusé."
+    assert not ran
+
+
+def test_membership_but_no_establishment_in_tenant_is_explained():
+    d, _ = make({"list_temperature_records": lambda *a: {"records": []}})
+    res = d.call_tool(make_ctx(estabs=()), "list_temperature_records", {})
+    err = res["structuredContent"]["error"]
+    assert err["details"]["reason"] == "NO_ESTABLISHMENT_MEMBERSHIP"
+    assert "Aucun établissement" in err["message"]
+
+
+def test_tenant_wide_membership_never_reaches_other_tenant_establishments():
+    # tenant_establishment_ids only holds this tenant's ids, so 99 is not accessible.
+    d, _ = make({"list_temperature_records": lambda *a: {"records": []}})
+    res = d.call_tool(make_ctx(estabs=(1,)), "list_temperature_records", {"establishment_id": 99})
+    assert res["structuredContent"]["error"]["details"] == {"reason": "RESOURCE_NOT_ACCESSIBLE"}
+
+
+def test_authorized_establishment_without_records_returns_empty_success():
+    d, _ = make({"list_temperature_records": lambda *a: {"records": [], "next_cursor": None}})
+    res = d.call_tool(make_ctx(), "list_temperature_records", {})
+    assert res["isError"] is False
+    assert res["structuredContent"] == {"records": [], "next_cursor": None}
+
+
+def test_scope_and_role_denials_carry_required_scope_and_request_id():
+    d, _ = make({"get_audit_history": lambda *a: {"events": []}})
+    missing = d.call_tool(make_ctx(scopes={"haccp.profile.read"}), "get_audit_history", {})
+    det = missing["structuredContent"]["error"]["details"]
+    assert det["reason"] == "SCOPE_MISSING" and det["required_scope"] == "haccp.audit.read"
+    assert det["request_id"]
+    role = d.call_tool(make_ctx(memberships=(Membership(Role.OPERATOR),)), "get_audit_history", {})
+    det = role["structuredContent"]["error"]["details"]
+    assert det["reason"] == "ROLE_NOT_PERMITTED" and det["request_id"]
+
+
+def test_denial_is_logged_with_correlation_id_and_no_secrets(caplog):
+    d, _ = make({"list_temperature_records": lambda *a: {"records": []}})
+    ctx = make_ctx(memberships=(), estabs=(1,))
+    with caplog.at_level("WARNING", logger="remote_mcp.dispatch"):
+        d.call_tool(ctx, "list_temperature_records", {})
+    line = next(r.getMessage() for r in caplog.records if "mcp.authorization.denied" in r.getMessage())
+    assert ctx.request_id in line and "NO_ESTABLISHMENT_MEMBERSHIP" in line
+    assert "list_temperature_records" in line and "haccp.records.read" in line

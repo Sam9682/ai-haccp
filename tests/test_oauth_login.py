@@ -7,6 +7,7 @@ skipped when FastAPI is not installed.
 import hashlib
 import re
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -148,9 +149,11 @@ def csrf_of(resp):
     return re.search(r'name="csrf" value="([^"]+)"', resp.text).group(1)
 
 
-def start(client, **over):
+def start(client, expect=None, **over):
+    """Start authorization. The entry point is /login, or /login/sso when SSO is enabled."""
     r = client.get("/oauth/authorize", params=auth_params(**over))
-    assert r.status_code == 302 and r.headers["location"] == "/login"
+    assert r.status_code == 302
+    assert r.headers["location"] in ((expect,) if expect else ("/login", "/login/sso"))
     return r
 
 
@@ -272,7 +275,7 @@ def test_sso_flow(svc):
     app.include_router(build_router(svc, ctl.begin_login))
     app.include_router(ctl.router())
     client = TestClient(app, base_url=BASE, follow_redirects=False)
-    start(client)
+    start(client, expect="/login/sso")
     assert "/login/sso" in client.get("/login").text
     r = client.get("/login/sso")
     target = urlsplit(r.headers["location"])
@@ -299,7 +302,7 @@ def test_sso_start_sends_app_id_and_signed_state_with_nonce_in_cookie(svc):
     app.include_router(build_router(svc, ctl.begin_login))
     app.include_router(ctl.router())
     client = TestClient(app, base_url=BASE, follow_redirects=False)
-    start(client)
+    start(client, expect="/login/sso")
     q = parse_qs(urlsplit(client.get("/login/sso").headers["location"]).query)
     assert q["app_id"] == ["haccp-app"]
     nonce = sso_state.verify_state(ctl.signer, q["state"][0])
@@ -370,3 +373,142 @@ def test_client_name_is_escaped(svc):
     client, _ = make_app(svc)
     client.get("/oauth/authorize", params=auth_params(client_id="x1"))
     assert "<script>" not in client.get("/login").text
+
+
+# ---- P0: OAuth login redirect must stay inside the application (no HTTP 405) ----
+
+PREFIX = "/admin/ai-haccp"
+
+
+def make_prefixed(svc_factory, clock=None, *, sso=True, mode="strict", validator=None):
+    """App whose public base carries the platform prefix, as in production."""
+    from dataclasses import replace
+    svc = svc_factory
+    with svc.engine.begin() as conn:     # strict mode: provider sub 'u1' linked to user 1
+        if not conn.execute(sa.text("SELECT 1 FROM sso_identities WHERE subject='u1'")).first():
+            conn.execute(sa.text("INSERT INTO sso_identities (provider, subject, user_id) "
+                                 "VALUES ('agentic-ai', 'u1', 1)"))
+    svc.settings = replace(svc.settings, public_base_url=BASE + PREFIX)
+    settings = LoginSettings(
+        cookie_secret=SECRET, sso_mode=mode if sso else "off",
+        sso_provider_url="https://sso.example.com" if sso else "",
+        sso_app_id="haccp-app" if sso else "", sso_app_secret="s3cret" if sso else "")
+    ctl = LoginController(svc, settings, sso_validator=validator, clock=clock or time.time)
+    app = FastAPI()
+    app.include_router(build_router(svc, ctl.begin_login))
+    app.include_router(ctl.router())
+    return TestClient(app, base_url=BASE, follow_redirects=False), ctl
+
+
+def _complete_sso(client, ctl, token="tok"):
+    """Provider return: cross-site POST (no pending cookie), then same-site GET."""
+    from oauth import sso_state
+    r = client.get("/login/sso")
+    q = parse_qs(urlsplit(r.headers["location"]).query)
+    pending = client.cookies.get("haccp_oauth_pending")
+    client.cookies.delete("haccp_oauth_pending")           # SameSite=Lax: absent on cross-site POST
+    cb = post_pairs(client, "/login/sso/callback", [("token", token), ("state", q["state"][0])])
+    client.cookies.set("haccp_oauth_pending", pending, domain=urlsplit(BASE).hostname)
+    return cb, q
+
+
+def test_authorize_never_redirects_to_root_login(svc, clock):
+    """GET /oauth/authorize must not target the platform's POST-only /login (405)."""
+    for sso in (True, False):
+        client, _ = make_prefixed(svc, sso=sso, validator={"tok": {"sub": "u"}}.get)
+        r = client.get("/oauth/authorize", params=auth_params())
+        loc = r.headers["location"]
+        assert r.status_code == 302
+        assert loc.startswith(PREFIX + "/login"), loc
+        assert loc != "/login"
+        assert loc == (PREFIX + "/login/sso" if sso else PREFIX + "/login")
+
+
+def test_prefixed_pages_post_to_prefixed_endpoints(svc, clock):
+    client, _ = make_prefixed(svc, sso=True, mode="legacy", validator={}.get)
+    client.get("/oauth/authorize", params=auth_params())
+    page = client.get("/login")
+    assert f'action="{PREFIX}/login"' in page.text
+    assert f'href="{PREFIX}/login/sso"' in page.text
+    r = client.post("/login", data={"csrf": csrf_of(page), "username": "ann@x.fr", "password": "pw1"})
+    assert r.status_code == 303 and r.headers["location"] == PREFIX + "/oauth/consent"
+    consent = client.get("/oauth/consent")
+    assert f'action="{PREFIX}/oauth/consent"' in consent.text
+
+
+def test_unauthenticated_user_authenticates_and_resumes_oauth(svc, clock):
+    validate = {"tok": {"sub": "u1", "email": "ann@x.fr", "amr": ["pwd", "mfa"]}}.get
+    client, ctl = make_prefixed(svc, validator=validate)
+    r = client.get("/oauth/authorize", params=auth_params(state="resume-me"))
+    assert r.headers["location"] == PREFIX + "/login/sso"
+    sso = client.get("/login/sso")
+    target = urlsplit(sso.headers["location"])
+    assert target.netloc == "sso.example.com" and target.path == "/sso/auth"
+    cb, _ = _complete_sso(client, ctl)
+    assert cb.status_code == 303 and cb.headers["location"] == PREFIX + "/login/sso/complete"
+    done = client.get("/login/sso/complete")
+    assert done.status_code == 303 and done.headers["location"] == PREFIX + "/oauth/consent"
+    page = client.get("/oauth/consent")                    # consent required, never skipped
+    assert page.status_code == 200 and "Client 1" in page.text
+    r = post_pairs(client, "/oauth/consent", [("csrf", csrf_of(page)), ("decision", "approve"),
+                                              ("scope", "haccp.records.read")])
+    q = parse_qs(urlsplit(r.headers["location"]).query)
+    assert r.headers["location"].startswith(REDIRECT + "?")      # exact registered redirect URI
+    assert q["state"] == ["resume-me"] and q["iss"] == [BASE + PREFIX]
+    tok = svc.token({"grant_type": "authorization_code", "client_id": "c1", "code": q["code"][0],
+                     "code_verifier": VERIFIER, "redirect_uri": REDIRECT})
+    assert tok["access_token"]
+    # Authorization code is single use.
+    with pytest.raises(Exception):
+        svc.token({"grant_type": "authorization_code", "client_id": "c1", "code": q["code"][0],
+                   "code_verifier": VERIFIER, "redirect_uri": REDIRECT})
+    # Pending transaction is cleared after completion.
+    assert client.get("/oauth/consent").status_code == 400
+
+
+def test_reused_provider_session_needs_no_credentials(svc, clock):
+    """Session already open at the provider: the browser never sees a credential form."""
+    validate = {"tok": {"sub": "u1", "email": "ann@x.fr", "amr": ["pwd", "mfa"]}}.get
+    client, ctl = make_prefixed(svc, validator=validate)
+    r = client.get("/oauth/authorize", params=auth_params())
+    assert "csrf" not in r.text and "password" not in r.text
+    cb, _ = _complete_sso(client, ctl)
+    assert cb.status_code == 303 and "password" not in cb.text
+
+
+def test_expired_transaction_is_refused(svc, clock):
+    now = [1_000_000.0]
+    client, ctl = make_prefixed(svc, lambda: now[0], validator={"tok": {"email": "ann@x.fr"}}.get)
+    client.get("/oauth/authorize", params=auth_params())
+    now[0] += 601                                           # pending cookie TTL is 600 s
+    assert client.get("/login").status_code == 400
+    assert client.get("/oauth/consent").status_code == 400
+    assert client.get("/login/sso").status_code == 400
+    with svc.engine.connect() as c:
+        assert c.execute(sa.text("SELECT count(*) FROM oauth_codes")).scalar() == 0
+
+
+def test_invalid_session_and_tampered_cookie_are_refused(svc, clock):
+    client, ctl = make_prefixed(svc, validator={"tok": {"email": "ann@x.fr"}}.get)
+    client.get("/oauth/authorize", params=auth_params())
+    good = client.cookies.get("haccp_oauth_pending")
+    # Forged provider token, replayed state, and unsigned/tampered cookies.
+    cb, q = _complete_sso(client, ctl, token="forged")
+    assert cb.status_code == 401
+    replay = post_pairs(client, "/login/sso/callback", [("token", "tok"), ("state", q["state"][0])])
+    assert replay.status_code == 403                        # state is single use
+    client.cookies.set("haccp_oauth_pending", good[:-2] + "xx", domain=urlsplit(BASE).hostname)
+    assert client.get("/login").status_code == 400
+    client.cookies.set("haccp_oauth_pending", "e30.AAAA", domain=urlsplit(BASE).hostname)
+    assert client.get("/oauth/consent").status_code == 400
+    r = client.get("/login/sso/complete")                   # no result cookie: no code issued
+    assert r.status_code == 400
+    with svc.engine.connect() as c:
+        assert c.execute(sa.text("SELECT count(*) FROM oauth_codes")).scalar() == 0
+
+
+def test_settings_path_helper():
+    from oauth.settings import OAuthSettings
+    assert OAuthSettings(public_base_url="https://h.example").path("/login") == "/login"
+    assert OAuthSettings(public_base_url="https://h.example/admin/ai-haccp").path("/login") \
+        == "/admin/ai-haccp/login"

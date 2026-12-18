@@ -182,6 +182,14 @@ class OAuthSettings:
         """Every endpoint URL is built here from PUBLIC_BASE_URL (Req 5.5)."""
         return self.public_base_url + path
 
+    def path(self, path: str) -> str:
+        """Browser-facing path of an endpoint, including the platform prefix.
+
+        PUBLIC_BASE_URL may carry a prefix (``/admin/ai-haccp``). A root-relative
+        ``/login`` would leave it and reach another application on the same host.
+        """
+        return urlsplit(self.public_base_url).path + path
+
     @classmethod
     def from_env(cls, environ=None) -> "OAuthSettings":
         env = environ if environ is not None else os.environ

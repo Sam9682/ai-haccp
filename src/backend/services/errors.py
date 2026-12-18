@@ -25,6 +25,8 @@ ALLOWED_DETAIL_KEYS = frozenset(
         "reason",             # machine-readable sub-reason, see design "Error model"
         "missing",            # list of missing prerequisites or fields
         "scope",              # missing OAuth scope name
+        "required_scope",     # scope the tool needs (authorization errors)
+        "request_id",         # correlation id, also written in the server log
         "fields",             # list of {path, problem}
         "permitted_establishments",  # list of {id, name} the caller may use
         "candidates",         # equipment candidates for AMBIGUOUS_EQUIPMENT

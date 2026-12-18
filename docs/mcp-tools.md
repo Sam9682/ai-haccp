@@ -82,6 +82,7 @@ Where no dedicated code exists, an existing code carries a machine-readable `det
 | `ACCESS_DENIED` | `SCOPE_MISSING` | Token lacks the tool's scope. `details.scope` names it. |
 | `ACCESS_DENIED` | `ROLE_NOT_PERMITTED` | The caller's Role cannot use this tool (or this `configure_establishment` section). |
 | `ACCESS_DENIED` | `ESTABLISHMENT_REQUIRED` | Several establishments, none given. `details.permitted_establishments` lists them. |
+| `ACCESS_DENIED` | `NO_ESTABLISHMENT_MEMBERSHIP` | The caller has no reachable establishment: no membership, or the organization has no establishment yet. The message says which. |
 | `ACCESS_DENIED` | `RESOURCE_NOT_ACCESSIBLE` | The id does not exist or belongs to another tenant. The response is identical in both cases. |
 | `MISSING_CONFIGURATION` | `NO_CONFIRMED_POLICY` | No confirmed threshold for the equipment. `details.threshold = temperature`. |
 | `MISSING_CONFIGURATION` | `ZONE_NOT_CONFIGURED` | The cleaning zone does not exist in the establishment. No record is written. |

@@ -33,7 +33,7 @@ Code references: `src/backend/oauth/login.py` (`COOKIE_NAME`, `RESULT_COOKIE_NAM
 1. Open a new private window. Open DevTools:
    - Chrome: `F12`, Network tab, tick **Preserve log**.
    - Safari: Develop menu > Show Web Inspector, Network tab, enable **Preserve Log**. (Enable the Develop menu in Settings > Advanced first.)
-2. Start an OAuth authorization at the HACCP service so that `haccp_oauth_pending` is set (visit the authorize URL; you are sent to `/login`).
+2. Start an OAuth authorization at the HACCP service so that `haccp_oauth_pending` is set (visit the authorize URL; with SSO enabled you are sent to `<PUBLIC_BASE_URL path>/login/sso`, otherwise to `<PUBLIC_BASE_URL path>/login`, never to the platform root `/login`).
 3. In Application (Chrome) or Storage (Safari) > Cookies for the HACCP host, confirm `haccp_oauth_pending` exists with HttpOnly, SameSite=Lax, and Secure when served over HTTPS. **Record: present Y/N.**
 4. Click the SSO login button. The browser goes to `/login/sso`, then to the IdP `/sso/auth`. Sign in at the IdP (complete MFA if required).
 5. In the Network tab find the request to `.../login/sso/callback`:

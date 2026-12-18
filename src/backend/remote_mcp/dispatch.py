@@ -54,6 +54,13 @@ INTERNAL_ERROR = -32603
 INTERNAL_ERROR_TEXT = "Erreur interne. Réessayez plus tard."
 NOT_ACCESSIBLE = "RESOURCE_NOT_ACCESSIBLE"
 ESTABLISHMENT_REQUIRED = "ESTABLISHMENT_REQUIRED"
+NO_ESTABLISHMENT_MEMBERSHIP = "NO_ESTABLISHMENT_MEMBERSHIP"
+# Denial reasons that describe the caller's own situation. They are safe to explain and
+# get the correlation id and required scope. RESOURCE_NOT_ACCESSIBLE is deliberately absent:
+# it must stay identical for "foreign" and "nonexistent" ids (Req 2.8).
+_ACTIONABLE_REASONS = frozenset(
+    {"SCOPE_MISSING", "ROLE_NOT_PERMITTED", NO_ESTABLISHMENT_MEMBERSHIP, ESTABLISHMENT_REQUIRED}
+)
 
 
 class JsonRpcError(Exception):
@@ -299,7 +306,7 @@ class Dispatcher:
             self._log_usage(ctx, spec, self._clock() - started)
             return result
         except ServiceError as err:
-            err = sanitize_error(err)
+            err = self._annotate_denial(ctx, spec, sanitize_error(err))
             outcome = "denied" if err.code is ErrorCode.ACCESS_DENIED else "tool_error"
             kind = _db_error_kind(err.code)
             if kind:
@@ -320,6 +327,39 @@ class Dispatcher:
             metrics.observe_request(spec.name, outcome, self._clock() - started)
 
     # ---- steps
+
+    def _annotate_denial(self, ctx: TenantContext, spec: ToolSpec, err: ServiceError) -> ServiceError:
+        """Log a denial with its correlation id and add the id and scope to actionable ones.
+
+        Never logs tokens, cookies or argument values. The internal reason goes to the log only
+        when it is not one of the caller-visible ones.
+        """
+        if err.code is not ErrorCode.ACCESS_DENIED:
+            return err
+        reason = err.details.get("reason")
+        log.warning(
+            "mcp.authorization.denied %s",
+            json.dumps(
+                {
+                    "event": "mcp.authorization.denied",
+                    "tool": spec.name,
+                    "request_id": ctx.request_id,
+                    "user_id": ctx.user_id,
+                    "organization_id": ctx.organization_id,
+                    "required_scope": spec.scope,
+                    "roles": sorted({m.role.value for m in ctx.memberships}),
+                    "decision": "deny",
+                    "reason": reason,
+                }
+            ),
+        )
+        if reason not in _ACTIONABLE_REASONS:
+            return err
+        return ServiceError(
+            err.code,
+            err.message,
+            {**err.details, "required_scope": spec.scope, "request_id": ctx.request_id},
+        )
 
     def _pipeline(self, ctx: TenantContext, spec: ToolSpec, arguments: Any) -> dict:
         self._check_scope(ctx, spec)
@@ -376,7 +416,21 @@ class Dispatcher:
         if len(permitted) == 1:
             return permitted[0]
         if not permitted:
-            raise _accessible_error()
+            # Authenticated and in scope, but no establishment is reachable. Say so, instead of
+            # the generic denial that made this look like a missing OAuth scope.
+            if ctx.memberships:
+                message = (
+                    "Aucun établissement n'existe pour votre organisation. "
+                    "Un administrateur doit en créer un avant de consulter des données."
+                )
+            else:
+                message = (
+                    "Aucune appartenance à un établissement n'est associée à votre compte. "
+                    "Demandez à un administrateur de vous rattacher à un établissement."
+                )
+            raise ServiceError(
+                ErrorCode.ACCESS_DENIED, message, {"reason": NO_ESTABLISHMENT_MEMBERSHIP}
+            )
         names = self._name_lookup(ctx, permitted) or {}
         raise ServiceError(
             ErrorCode.ACCESS_DENIED,
