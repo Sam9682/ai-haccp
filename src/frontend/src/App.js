@@ -15,6 +15,7 @@ import Configuration from './pages/Configuration';
 import Layout from './components/Layout';
 import { AuthProvider, useAuth } from './services/AuthContext';
 import { LanguageProvider } from './contexts/LanguageContext';
+import { BASE_PATH } from './basePath';
 
 const theme = createTheme({
   palette: {
@@ -43,7 +44,7 @@ function App() {
       <CssBaseline />
       <LanguageProvider>
         <AuthProvider>
-          <Router>
+          <Router basename={BASE_PATH || undefined}>
           <Routes>
             <Route path="/login" element={<Login />} />
             <Route path="/sso/callback" element={<Login />} />

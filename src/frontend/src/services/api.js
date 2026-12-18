@@ -1,6 +1,9 @@
 import axios from 'axios';
+import { BASE_PATH } from '../basePath';
 
-const API_URL = process.env.REACT_APP_API_URL || '/api';
+const CONFIGURED_API_URL = process.env.REACT_APP_API_URL || '/api';
+// Relative API paths follow the app's URL prefix (see basePath.js).
+const API_URL = CONFIGURED_API_URL.startsWith('/') ? `${BASE_PATH}${CONFIGURED_API_URL}` : CONFIGURED_API_URL;
 
 const api = axios.create({
   baseURL: API_URL,

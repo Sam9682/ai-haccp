@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Depends, HTTPException, status
+from fastapi import FastAPI, Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
@@ -253,6 +253,32 @@ async def login(credentials: UserLogin, db: Session = Depends(get_db)):
         }
     }
 
+@app.post("/sso/callback", include_in_schema=False)
+async def sso_callback_form_post(request: Request):
+    """Receive the provider's auto-submitted form POST and hand the token to the SPA.
+
+    The React frontend is served as static files and cannot accept a POST. nginx routes
+    POST /sso/callback here, and the 303 turns it into a GET that the SPA handles.
+    """
+    from urllib.parse import parse_qs, urlencode
+    from fastapi.responses import RedirectResponse
+
+    raw = (await request.body())[:16384].decode("utf-8", errors="ignore")
+    form = parse_qs(raw)
+    params = {k: form[k][0] for k in ("token", "sso_token", "access_token", "id_token", "code")
+              if form.get(k) and form[k][0]}
+    # Behind the platform proxy the app lives under a path prefix, which Traefik's
+    # stripPrefix reports in X-Forwarded-Prefix. Accept only plain path segments so
+    # the header cannot turn the redirect into an open redirect ("//evil.example").
+    import re
+    prefix = request.headers.get("x-forwarded-prefix", "").rstrip("/")
+    if not re.fullmatch(r"(/[A-Za-z0-9._-]+)*", prefix):
+        prefix = ""
+    target = prefix + "/sso/callback" + ("?" + urlencode(params) if params else "")
+    return RedirectResponse(target, status_code=303,
+                            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
 @app.post("/auth/sso")
 async def sso_login(sso_data: dict, db: Session = Depends(get_bootstrap_db)):
     """SSO authentication endpoint"""
@@ -279,8 +305,22 @@ async def sso_login(sso_data: dict, db: Session = Depends(get_bootstrap_db)):
     print(f"Using fallback user info: {user_info}")
     
     # Find or create user
-    user = db.query(User).filter(User.email == user_info["email"]).first()
-    if not user:
+    if tenant_mode():
+        # Running as the RLS-restricted application role: it cannot insert organizations
+        # or users without a tenant context. Migration 0008 seeds the SSO user, so look it
+        # up through the SECURITY DEFINER function, as /auth/login does.
+        row = db.execute(
+            text("SELECT * FROM auth_find_user(:u)"), {"u": user_info["email"]}
+        ).mappings().first()
+        if row is None:
+            raise HTTPException(
+                status_code=503,
+                detail="SSO user is not provisioned. Run the database migrations (alembic upgrade head).",
+            )
+        user = SimpleNamespace(**row)
+    else:
+        user = db.query(User).filter(User.email == user_info["email"]).first()
+    if not tenant_mode() and not user:
         print("Creating new SSO user")
         # Create organization if needed
         org = db.query(Organization).filter(Organization.name == "SSO Users").first()

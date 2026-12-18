@@ -14,6 +14,7 @@ import { useAuth } from '../services/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
 import { t } from '../translations/translations';
 import LanguageSwitcher from '../components/LanguageSwitcher';
+import { BASE_PATH } from '../basePath';
 import { useNavigate, useLocation } from 'react-router-dom';
 
 export default function Login() {
@@ -104,7 +105,10 @@ export default function Login() {
   };
 
   const redirectToSso = () => {
-    const redirectUri = encodeURIComponent('https://agentic-ai-plateform.com:8081/');
+    // Return to this app (not to the platform, whose pages only accept GET and
+    // answer "Method Not Allowed"). /sso/callback renders Login and keeps the
+    // query string; "/" would redirect to /login and drop the token.
+    const redirectUri = encodeURIComponent(`${window.location.origin}${BASE_PATH}/sso/callback`);
     window.location.href = `https://agentic-ai-plateform.com:8081/sso/auth?redirect_uri=${redirectUri}`;
   };
 

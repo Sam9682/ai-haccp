@@ -205,21 +205,30 @@ services:
         condition: service_healthy
       api:
         condition: service_started
+      frontend:
+        condition: service_started
+    # Healthy only when nginx routes MCP discovery to the MCP server and not to the SPA
+    # (the SPA fallback returns HTML, which has no "resource" key).
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- --no-check-certificate https://127.0.0.1/.well-known/oauth-protected-resource | grep -q '\"resource\"'"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     restart: always
     networks:
       - haccp-network
     container_name: ai-haccp-frontend-component-${USER_ID:-0}-${HTTPS_PORT:-9000}
 
-  # Optional: only started with `--profile frontend`. Behavior unchanged (same build,
-  # same published port, proxied API under /api).
+  # React frontend, started by default. nginx (frontend-component) proxies / to frontend:9002.
   frontend:
-    profiles: ["frontend"]
     build:
       context: ./src/frontend
       dockerfile: Dockerfile
       args:
         REACT_APP_HTTP_PORT2: ${HTTP_PORT2:-9002}
         REACT_APP_API_URL: /api
+        PUBLIC_URL: ${APP_BASE_PATH:-}
     environment:
       REACT_APP_API_URL: /api
       REACT_APP_HTTP_PORT2: ${HTTP_PORT2:-9002}
@@ -240,11 +249,14 @@ volumes:
 networks:
   haccp-network:
     driver: bridge
-    name: haccp-network-${USER_ID:-1}
+    name: haccp-network-${USER_ID:-1}-${HTTPS_PORT:-9000}
   # Outbound access to the off-host backup storage, for postgres and backup only. No published ports.
   backup-egress:
     driver: bridge
+    name: backup-egress-${USER_ID:-1}-${HTTPS_PORT:-9000}
   # Private: no external connectivity, so postgres is unreachable from outside.
   db-network:
     driver: bridge
     internal: true
+    name: db-network-${USER_ID:-1}-${HTTPS_PORT:-9000}
+

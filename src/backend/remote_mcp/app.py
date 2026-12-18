@@ -251,6 +251,8 @@ def create_app(
     routes = [
         Route("/mcp", endpoint=McpEndpoint()),
         Route("/.well-known/oauth-protected-resource", resource_metadata, methods=["GET"]),
+        # RFC 9728 section 3.1: the resource path is appended for a resource at /mcp.
+        Route("/.well-known/oauth-protected-resource/mcp", resource_metadata, methods=["GET"]),
         Route("/health", health, methods=["GET"]),
         Route("/ready", ready, methods=["GET"]),
         Route("/metrics", metrics_route, methods=["GET"]),
