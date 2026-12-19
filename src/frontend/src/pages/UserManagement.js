@@ -30,6 +30,7 @@ import { t } from '../translations/translations';
 import api from '../services/api';
 
 const ROLES = ['admin', 'manager', 'user'];
+const HACCP_ACCESS_KEY = { admin: 'haccpAccessAdmin', manager: 'haccpAccessManager', user: 'haccpAccessUser' };
 const EMPTY_FORM = { name: '', email: '', password: '', role: 'user', is_active: true };
 
 const errorText = (error, fallback) => {
@@ -199,6 +200,9 @@ export default function UserManagement() {
           >
             {ROLES.map((r) => <MenuItem key={r} value={r}>{r}</MenuItem>)}
           </TextField>
+          <Alert severity="info" sx={{ mt: 1, mb: 1 }}>
+            {t(HACCP_ACCESS_KEY[form.role] || 'haccpAccessUser', language)}
+          </Alert>
           <FormControlLabel
             control={
               <Switch

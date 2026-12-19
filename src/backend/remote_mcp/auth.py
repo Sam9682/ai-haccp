@@ -29,7 +29,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
 from oauth.tokens import AccessTokenClaims, TokenError, TokenService
-from services.context import Membership, Role, TenantContext
+from services.context import Membership, Role, TenantContext, default_memberships
 from services.errors import ErrorCode, ServiceError
 
 from . import metrics
@@ -128,17 +128,28 @@ class SqlAuthStore:
                     )
                 rows = conn.execute(
                     sa.text(
-                        "SELECT establishment_id, role, can_export FROM memberships "
-                        "WHERE organization_id = :o AND user_id = :u AND active"
+                        "SELECT establishment_id, role, can_export, active FROM memberships "
+                        "WHERE organization_id = :o AND user_id = :u"
                     ),
                     {"o": organization_id, "u": user_id},
                 ).all()
+                legacy = conn.execute(
+                    sa.text("SELECT role FROM users WHERE organization_id = :o AND id = :u"),
+                    {"o": organization_id, "u": user_id},
+                ).first()
                 est = conn.execute(
                     sa.text("SELECT id FROM establishments WHERE organization_id = :o"),
                     {"o": organization_id},
                 ).all()
+        if not rows:
+            # Never given any membership: fall back to the account role (default access).
+            return default_memberships(legacy[0] if legacy else None), frozenset(
+                int(e.id) for e in est
+            )
         memberships = []
         for r in rows:
+            if not r.active:
+                continue
             try:
                 role = Role(r.role)
             except ValueError:
