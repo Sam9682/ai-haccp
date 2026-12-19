@@ -29,6 +29,7 @@ class AdminUserCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     role: str = "user"
     is_active: bool = True
+    mcp_scopes: Optional[List[str]] = None  # None: every MCP permission
 
 class AdminUserUpdate(BaseModel):
     email: Optional[EmailStr] = None
@@ -36,6 +37,18 @@ class AdminUserUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=255)
     role: Optional[str] = None
     is_active: Optional[bool] = None
+    mcp_scopes: Optional[List[str]] = None
+
+class AdminUserResponse(BaseModel):
+    id: int
+    email: str
+    name: str
+    role: str
+    organization_id: int
+    is_active: bool
+    created_at: datetime
+    # MCP (ChatGPT) permissions the user may grant
+    mcp_scopes: List[str]
 
 class UserLogin(BaseModel):
     email: EmailStr

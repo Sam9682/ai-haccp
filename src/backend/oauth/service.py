@@ -16,6 +16,7 @@ from . import hashing, pkce
 from .clients import (
     MAX_NAME_LENGTH, MAX_REDIRECT_URIS, get_client, insert_client, valid_redirect_uri,
 )
+from .permissions import fetch_allowed_scopes
 from .settings import SUPPORTED_SCOPES, OAuthSettings
 from .store import oauth_codes, oauth_grants, oauth_refresh_tokens
 from .tokens import (
@@ -166,6 +167,13 @@ class OAuthService:
             code_challenge=challenge, resource=resource,
         )
 
+    def allowed_scopes(self, user_id: int, conn=None) -> Optional[frozenset]:
+        """Scopes the administrator allows this user to grant, or None when unrestricted."""
+        if conn is not None:
+            return fetch_allowed_scopes(conn, user_id)
+        with self.engine.connect() as own:
+            return fetch_allowed_scopes(own, user_id)
+
     def issue_authorization_code(self, request: AuthorizationRequest, *,
                                  user_id: int, organization_id: int) -> str:
         """Create the grant and a single-use code after user approval. Returns the clear code.
@@ -309,6 +317,9 @@ class OAuthService:
             return OAuthError("invalid_grant", "invalid refresh token")
 
         granted = grant.scopes.split()
+        allowed = self.allowed_scopes(grant.user_id, conn)
+        if allowed is not None:  # an administrator may have narrowed the user's permissions
+            granted = [s for s in granted if s in allowed]
         requested = (p.get("scope") or "").split()
         if requested:
             if any(s not in granted for s in requested):

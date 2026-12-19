@@ -114,6 +114,12 @@ class SqlAuthStore:
             "organization_id": int(row.organization_id),
         }
 
+    def allowed_scopes(self, user_id: int):
+        """MCP scopes an administrator allows the user, or None when unrestricted."""
+        from oauth.permissions import fetch_allowed_scopes
+        with self.engine.connect() as conn:
+            return fetch_allowed_scopes(conn, user_id)
+
     def load_access(self, organization_id: int, user_id: int):
         """Return (memberships, tenant establishment ids) for the user."""
         with self.engine.connect() as conn:
@@ -235,6 +241,10 @@ class Authenticator:
                 or status["organization_id"] != claims.organization_id
             ):
                 raise AuthFailure("revoked_token")
+            # Permissions the administrator removed take effect on the next call,
+            # even for tokens issued before the change.
+            allowed_lookup = getattr(self.store, "allowed_scopes", None)
+            allowed = allowed_lookup(claims.user_id) if allowed_lookup else None
             memberships, establishments = self.store.load_access(
                 claims.organization_id, claims.user_id
             )
@@ -255,7 +265,7 @@ class Authenticator:
             user_id=claims.user_id,
             organization_id=claims.organization_id,
             memberships=memberships,
-            scopes=claims.scopes,
+            scopes=claims.scopes if allowed is None else frozenset(claims.scopes) & allowed,
             grant_id=claims.grant_id,
             tenant_establishment_ids=establishments,
         )
