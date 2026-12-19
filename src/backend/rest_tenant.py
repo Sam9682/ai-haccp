@@ -17,7 +17,7 @@ from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from services.context import Membership, Role, TenantContext
+from services.context import Membership, Role, TenantContext, default_memberships
 from services.uow import get_engine, unit_of_work
 
 GOVERNED_SQLSTATE = "HG001"  # raised by forbid_governed_mutation()
@@ -47,11 +47,23 @@ def load_context(uow, boot: TenantContext) -> TenantContext:
     est_ids = frozenset(r[0] for r in uow.execute("SELECT id FROM establishments"))
     memberships = []
     rows = uow.execute(
-        "SELECT establishment_id, role, can_export FROM memberships "
-        "WHERE user_id = :u AND active",
+        "SELECT establishment_id, role, can_export, active FROM memberships "
+        "WHERE user_id = :u",
         {"u": boot.user_id},
-    )
-    for establishment_id, role, can_export in rows:
+    ).fetchall()
+    if not rows:
+        # Never given any membership: fall back to the account role (default access).
+        legacy = uow.execute("SELECT role FROM users WHERE id = :u", {"u": boot.user_id}).first()
+        return TenantContext(
+            user_id=boot.user_id,
+            organization_id=boot.organization_id,
+            memberships=default_memberships(legacy[0] if legacy else None),
+            tenant_establishment_ids=est_ids,
+            request_id=boot.request_id,
+        )
+    for establishment_id, role, can_export, active in rows:
+        if not active:
+            continue
         try:
             memberships.append(Membership(Role(role), establishment_id, bool(can_export)))
         except ValueError:

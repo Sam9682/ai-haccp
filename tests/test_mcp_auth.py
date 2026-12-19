@@ -41,15 +41,16 @@ class Env:
         oauth_metadata.create_all(self.engine)
         with self.engine.begin() as c:
             for ddl in (
-                "CREATE TABLE users (id INTEGER, organization_id INTEGER, is_active BOOLEAN)",
+                "CREATE TABLE users (id INTEGER, organization_id INTEGER, is_active BOOLEAN, role TEXT)",
                 "CREATE TABLE establishments (id INTEGER, organization_id INTEGER)",
                 "CREATE TABLE memberships (organization_id INTEGER, user_id INTEGER, "
                 "establishment_id INTEGER, role TEXT, can_export BOOLEAN, active BOOLEAN)",
                 "CREATE TABLE rate_limits (user_id INTEGER NOT NULL, window_start TEXT NOT NULL, "
                 "count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, window_start))",
-                "INSERT INTO users VALUES (7, 3, 1)",
+                "INSERT INTO users VALUES (7, 3, 1, 'admin'), (8, 3, 1, 'user'), (9, 3, 1, 'user')",
                 "INSERT INTO establishments VALUES (11, 3), (12, 3), (99, 4)",
                 "INSERT INTO memberships VALUES (3, 7, NULL, 'manager', 0, 1)",
+                "INSERT INTO memberships VALUES (3, 9, NULL, 'manager', 0, 0)",
                 "INSERT INTO oauth_grants (id, organization_id, user_id, client_id, scopes) "
                 "VALUES (5, 3, 7, 'c1', 'haccp.records.read')",
             ):
@@ -199,3 +200,16 @@ def test_unprotected_path_and_preflight_pass_through(env):
 
 def test_challenge_header_strips_trailing_slash():
     assert www_authenticate(BASE + "/") == CHALLENGE
+
+
+def test_user_without_membership_gets_default_role_from_account_role():
+    env = Env()
+    memberships, ests = SqlAuthStore(env.engine).load_access(3, 8)
+    assert [(m.role.value, m.establishment_id) for m in memberships] == [("operator", None)]
+    assert ests == frozenset({11, 12})
+
+
+def test_revoked_memberships_do_not_fall_back_to_default():
+    env = Env()
+    memberships, _ = SqlAuthStore(env.engine).load_access(3, 9)
+    assert memberships == ()

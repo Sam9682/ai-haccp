@@ -50,6 +50,24 @@ class Membership:
     can_export: bool = False
 
 
+# Account role (users.role, set on the /admin/users page) -> HACCP role granted by default.
+LEGACY_ROLE_TO_HACCP = {
+    "admin": Role.CLIENT_ADMIN,
+    "manager": Role.MANAGER,
+    "user": Role.OPERATOR,
+}
+
+
+def default_memberships(legacy_role: Optional[str]) -> tuple:
+    """Tenant-wide membership for a user who has no membership row at all.
+
+    A user whose memberships were all revoked (rows exist, inactive) gets nothing here:
+    only a user who was never given any falls back to the account role.
+    """
+    role = LEGACY_ROLE_TO_HACCP.get(legacy_role or "", Role.OPERATOR)
+    return (Membership(role=role, establishment_id=None),)
+
+
 @dataclass(frozen=True)
 class Permission:
     scope: str
