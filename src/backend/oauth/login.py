@@ -165,8 +165,17 @@ def render_login(csrf: str, client_name: str, *, error: str = "", sso: bool = Fa
 
 
 def render_consent(csrf: str, request: AuthorizationRequest,
-                   headers: Optional[dict] = None, prefix: str = "") -> HTMLResponse:
+                   headers: Optional[dict] = None, prefix: str = "",
+                   allowed: Optional[frozenset] = None) -> HTMLResponse:
     e = html.escape
+    if allowed is not None:
+        request = dataclasses.replace(
+            request, scopes=tuple(s for s in request.scopes if s in allowed))
+        if not request.scopes:
+            return _page("Autorisation",
+                         "<p>Votre administrateur ne vous a accordé aucune permission pour "
+                         "l'accès par ChatGPT (MCP). Contactez-le pour obtenir l'accès.</p>",
+                         403, headers)
     items = "".join(
         f'<li><label><input type="checkbox" name="scope" value="{e(s)}" checked> '
         f"{e(SCOPE_LABELS_FR[s])}</label></li>"
@@ -504,8 +513,9 @@ class LoginController:
                 self.service.validate_authorization_request, state["p"])
         except (AuthorizationPageError, AuthorizationRedirectError):
             return error_page("invalid_request")
+        allowed = await run_in_threadpool(self.service.allowed_scopes, state["uid"])
         return render_consent(state["csrf"], auth_request, headers=NO_STORE,
-                              prefix=self.prefix)
+                              prefix=self.prefix, allowed=allowed)
 
     def decide(self, state: dict, approve: bool, chosen: list) -> tuple:
         """Re-validate the pending request, then deny or approve it.
@@ -516,7 +526,9 @@ class LoginController:
         """
         issuer = self.service.settings.issuer
         req = self.service.validate_authorization_request(state["p"])
-        scopes = tuple(s for s in req.scopes if s in set(chosen))
+        allowed = self.service.allowed_scopes(state["uid"])
+        scopes = tuple(s for s in req.scopes
+                       if s in set(chosen) and (allowed is None or s in allowed))
         if not approve or not scopes:
             self._record("authorization_denied", client_id=req.client_id,
                          user_id=state["uid"], organization_id=state["org"])

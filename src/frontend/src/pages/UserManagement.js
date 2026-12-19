@@ -3,13 +3,16 @@ import {
   Alert,
   Box,
   Button,
+  Checkbox,
   Chip,
   Dialog,
   DialogActions,
   DialogContent,
   DialogContentText,
   DialogTitle,
+  Divider,
   FormControlLabel,
+  FormGroup,
   IconButton,
   MenuItem,
   Paper,
@@ -21,6 +24,7 @@ import {
   TableHead,
   TableRow,
   TextField,
+  Tooltip,
   Typography
 } from '@mui/material';
 import { Add as AddIcon, Edit as EditIcon, Delete as DeleteIcon } from '@mui/icons-material';
@@ -30,7 +34,20 @@ import { t } from '../translations/translations';
 import api from '../services/api';
 
 const ROLES = ['admin', 'manager', 'user'];
-const EMPTY_FORM = { name: '', email: '', password: '', role: 'user', is_active: true };
+// Same order as SUPPORTED_SCOPES in src/backend/oauth/settings.py
+const MCP_SCOPES = [
+  'haccp.profile.read',
+  'haccp.config.read',
+  'haccp.config.write',
+  'haccp.records.read',
+  'haccp.records.write',
+  'haccp.incidents.read',
+  'haccp.incidents.write',
+  'haccp.records.correct',
+  'haccp.export',
+  'haccp.audit.read',
+];
+const EMPTY_FORM = { name: '', email: '', password: '', role: 'user', is_active: true, mcp_scopes: [...MCP_SCOPES] };
 
 const errorText = (error, fallback) => {
   const detail = error.response?.data?.detail;
@@ -75,13 +92,19 @@ export default function UserManagement() {
 
   const openEdit = (u) => {
     setEditing(u);
-    setForm({ name: u.name, email: u.email, password: '', role: u.role, is_active: u.is_active });
+    setForm({
+      name: u.name, email: u.email, password: '', role: u.role, is_active: u.is_active,
+      mcp_scopes: u.mcp_scopes || [],
+    });
     setDialogError('');
     setDialogOpen(true);
   };
 
   const handleSave = async () => {
-    const payload = { name: form.name, email: form.email, role: form.role, is_active: form.is_active };
+    const payload = {
+      name: form.name, email: form.email, role: form.role, is_active: form.is_active,
+      mcp_scopes: form.mcp_scopes,
+    };
     if (form.password) payload.password = form.password;
     try {
       if (editing) {
@@ -109,6 +132,16 @@ export default function UserManagement() {
       setToDelete(null);
     }
   };
+
+  const toggleScope = (scope) => {
+    const has = form.mcp_scopes.includes(scope);
+    setForm({
+      ...form,
+      mcp_scopes: has ? form.mcp_scopes.filter((s) => s !== scope) : [...form.mcp_scopes, scope],
+    });
+  };
+
+  const allScopes = form.mcp_scopes.length === MCP_SCOPES.length;
 
   const canSave = form.name && form.email && (editing || form.password.length >= 8);
 
@@ -139,6 +172,7 @@ export default function UserManagement() {
               <TableCell>{t('emailAddress', language)}</TableCell>
               <TableCell>{t('role', language)}</TableCell>
               <TableCell>{t('status', language)}</TableCell>
+              <TableCell>{t('mcpPermissions', language)}</TableCell>
               <TableCell align="right">{t('actions', language)}</TableCell>
             </TableRow>
           </TableHead>
@@ -154,6 +188,14 @@ export default function UserManagement() {
                     color={u.is_active ? 'success' : 'default'}
                     label={u.is_active ? t('active', language) : t('inactive', language)}
                   />
+                </TableCell>
+                <TableCell>
+                  <Tooltip
+                    title={(u.mcp_scopes || []).map((s) => t(`scope.${s}`, language)).join(' • ') || '—'}
+                  >
+                    <Chip size="small" variant="outlined"
+                      label={`${(u.mcp_scopes || []).length} / ${MCP_SCOPES.length}`} />
+                  </Tooltip>
                 </TableCell>
                 <TableCell align="right">
                   <IconButton aria-label={t('edit', language)} onClick={() => openEdit(u)}>
@@ -208,6 +250,36 @@ export default function UserManagement() {
             }
             label={t('active', language)}
           />
+          <Divider sx={{ my: 2 }} />
+          <Typography variant="subtitle1">{t('mcpPermissions', language)}</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+            {t('mcpPermissionsHint', language)}
+          </Typography>
+          <FormControlLabel
+            control={
+              <Checkbox
+                checked={allScopes}
+                indeterminate={!allScopes && form.mcp_scopes.length > 0}
+                onChange={() => setForm({ ...form, mcp_scopes: allScopes ? [] : [...MCP_SCOPES] })}
+              />
+            }
+            label={t('selectAll', language)}
+          />
+          <FormGroup sx={{ pl: 2 }}>
+            {MCP_SCOPES.map((scope) => (
+              <FormControlLabel
+                key={scope}
+                control={
+                  <Checkbox
+                    size="small"
+                    checked={form.mcp_scopes.includes(scope)}
+                    onChange={() => toggleScope(scope)}
+                  />
+                }
+                label={t(`scope.${scope}`, language)}
+              />
+            ))}
+          </FormGroup>
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setDialogOpen(false)}>{t('cancel', language)}</Button>

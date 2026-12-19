@@ -1197,12 +1197,41 @@ def _other_active_admins(db: Session, admin: User, excluding_id: int) -> int:
     ).count()
 
 
-@app.get("/admin/users", response_model=List[UserResponse])
+def _encode_mcp_scopes(scopes: Optional[List[str]]) -> Optional[str]:
+    """List of MCP scopes -> users.mcp_scopes. None keeps every permission."""
+    from oauth.settings import SUPPORTED_SCOPES
+    if scopes is None:
+        return None
+    unknown = [s for s in scopes if s not in SUPPORTED_SCOPES]
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"Unknown MCP permission: {', '.join(unknown)}")
+    return " ".join(s for s in SUPPORTED_SCOPES if s in set(scopes))
+
+
+def _admin_user_out(user: User) -> dict:
+    from oauth.settings import SUPPORTED_SCOPES
+    stored = user.mcp_scopes
+    scopes = list(SUPPORTED_SCOPES) if stored is None else [s for s in SUPPORTED_SCOPES if s in stored.split()]
+    return {
+        "id": user.id, "email": user.email, "name": user.name, "role": user.role,
+        "organization_id": user.organization_id, "is_active": user.is_active,
+        "created_at": user.created_at, "mcp_scopes": scopes,
+    }
+
+
+@app.get("/admin/mcp-scopes", response_model=List[str])
+async def admin_list_mcp_scopes(admin: User = Depends(require_admin)):
+    from oauth.settings import SUPPORTED_SCOPES
+    return list(SUPPORTED_SCOPES)
+
+
+@app.get("/admin/users", response_model=List[AdminUserResponse])
 async def admin_list_users(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
-    return db.query(User).filter(User.organization_id == admin.organization_id).order_by(User.id).all()
+    users = db.query(User).filter(User.organization_id == admin.organization_id).order_by(User.id).all()
+    return [_admin_user_out(u) for u in users]
 
 
-@app.post("/admin/users", response_model=UserResponse, status_code=201)
+@app.post("/admin/users", response_model=AdminUserResponse, status_code=201)
 async def admin_create_user(payload: AdminUserCreate, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
     _check_role(payload.role)
     if db.query(User).filter(User.email == payload.email).first():
@@ -1214,14 +1243,15 @@ async def admin_create_user(payload: AdminUserCreate, admin: User = Depends(requ
         role=payload.role,
         organization_id=admin.organization_id,
         is_active=payload.is_active,
+        mcp_scopes=_encode_mcp_scopes(payload.mcp_scopes),
     )
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
-    return new_user
+    return _admin_user_out(new_user)
 
 
-@app.put("/admin/users/{user_id}", response_model=UserResponse)
+@app.put("/admin/users/{user_id}", response_model=AdminUserResponse)
 async def admin_update_user(user_id: int, payload: AdminUserUpdate, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
     target = _get_org_user(db, admin, user_id)
     data = payload.dict(exclude_unset=True)
@@ -1242,9 +1272,11 @@ async def admin_update_user(user_id: int, payload: AdminUserUpdate, admin: User 
         target.is_active = data["is_active"]
     if data.get("password"):
         target.password_hash = pwd_context.hash(data["password"])
+    if "mcp_scopes" in data:
+        target.mcp_scopes = _encode_mcp_scopes(data["mcp_scopes"])
     db.commit()
     db.refresh(target)
-    return target
+    return _admin_user_out(target)
 
 
 @app.delete("/admin/users/{user_id}", status_code=204)

@@ -24,6 +24,8 @@ class User(Base):
     role = Column(String(50), nullable=False)
     organization_id = Column(Integer, ForeignKey("organizations.id"))
     is_active = Column(Boolean, default=True)
+    # MCP (ChatGPT) scopes the user may grant; NULL = all, "" = none (migration 0009)
+    mcp_scopes = Column(Text, nullable=True)
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
     
