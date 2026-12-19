@@ -26,14 +26,14 @@ def create_demo_user():
             print("Created demo organization")
         
         # Check if user exists
-        user = db.query(User).filter(User.email == "admin@ai-automorph.com").first()
+        user = db.query(User).filter(User.email == "admin@local.com").first()
         if not user:
             # Use simple hash for demo user to avoid bcrypt issues
             import hashlib
             password = "password"
             hashed_password = hashlib.sha256(password.encode()).hexdigest()
             user = User(
-                email="admin@ai-automorph.com",
+                email="admin@local.com",
                 password_hash=hashed_password,
                 name="Demo Admin",
                 role="admin",
@@ -41,7 +41,7 @@ def create_demo_user():
             )
             db.add(user)
             db.commit()
-            print("Created demo user: admin@ai-automorph.com / password")
+            print("Created demo user: admin@local.com / password")
         else:
             # Update password to ensure it's correct
             import hashlib

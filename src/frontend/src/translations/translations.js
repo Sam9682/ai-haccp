@@ -46,7 +46,7 @@ export const translations = {
     signingIn: 'Signing In...',
     emailAddress: 'Email Address',
     password: 'Password',
-    demo: 'Demo: admin@ai-automorph.com / password',
+    demo: 'Demo: admin@local.com / password',
     
     // AI Chat
     aiAssistant: 'AI Assistant',
@@ -223,7 +223,7 @@ export const translations = {
     signingIn: 'Connexion...',
     emailAddress: 'Adresse e-mail',
     password: 'Mot de passe',
-    demo: 'Démo: admin@ai-automorph.com / password',
+    demo: 'Démo: admin@local.com / password',
     
     // AI Chat
     aiAssistant: 'Assistant IA',

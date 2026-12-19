@@ -172,7 +172,7 @@ def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(securit
 
 def ensure_admin_user(db: Session):
     """Ensure admin user exists, create if not"""
-    admin_user = db.query(User).filter(User.email == "admin@ai-automorph.com").first()
+    admin_user = db.query(User).filter(User.email == "admin@local.com").first()
     if not admin_user:
         from models import Organization
         import hashlib
@@ -188,7 +188,7 @@ def ensure_admin_user(db: Session):
         # Create admin user with simple hash
         simple_hash = hashlib.sha256("password".encode()).hexdigest()
         admin_user = User(
-            email="admin@ai-automorph.com",
+            email="admin@local.com",
             password_hash=simple_hash,
             name="Admin User",
             role="admin",
@@ -215,7 +215,7 @@ async def login(credentials: UserLogin, db: Session = Depends(get_db)):
         # Handle both email and username login
         user = db.query(User).filter(
             (User.email == credentials.email) | 
-            (User.email == "admin@ai-automorph.com" and credentials.email.lower() == "admin")
+            (User.email == "admin@local.com" and credentials.email.lower() == "admin")
         ).first()
     if not user:
         raise HTTPException(status_code=401, detail="Invalid credentials")
@@ -742,7 +742,7 @@ async def help_page():
         "sections": [
             {
                 "title": "Getting Started",
-                "content": "Login with admin@ai-automorph.com / password to access the demo"
+                "content": "Login with admin@local.com / password to access the demo"
             },
             {
                 "title": "Temperature Monitoring",

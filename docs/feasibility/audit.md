@@ -27,7 +27,7 @@ Scope: facts the later tasks depend on. No secret values are copied into this fi
 | Location | Issue |
 |----------|-------|
 | `src/backend/main.py` (line 52) | `JWT_SECRET` falls back to a literal default when the variable is unset. |
-| `src/backend/main.py` `ensure_admin_user` | Creates `admin@ai-automorph.com` with an unsalted SHA-256 hash of a trivial password. |
+| `src/backend/main.py` `ensure_admin_user` | Creates `admin@local.com` with an unsalted SHA-256 hash of a trivial password. |
 | `src/backend/database.py` (lines 38-80) | Same demo admin, created through string-interpolated SQL. |
 | `src/backend/create_demo_user.py`, `create_demo_data.py` | Same demo admin. `create_demo_user.py` also resets the password on every run. |
 | `scripts/setup-demo.sql` | Demo admin with a bcrypt hash (line 10). |

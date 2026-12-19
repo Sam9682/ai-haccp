@@ -61,7 +61,7 @@ def init_database():
             INSERT INTO organizations (name, type) VALUES ('SSO Users', 'restaurant');
             
             INSERT INTO users (email, password_hash, name, role, organization_id) VALUES 
-            ('admin@ai-automorph.com', '{hashed_password}', 'Admin User', 'admin', 1);
+            ('admin@local.com', '{hashed_password}', 'Admin User', 'admin', 1);
             
             INSERT INTO products (organization_id, name, category, allergens, shelf_life_days, storage_temp_min, storage_temp_max) VALUES 
             (1, 'Fresh Chicken Breast', 'Meat', '[]', 3, 0, 4),
@@ -77,7 +77,7 @@ def init_database():
             logger.info("Demo data inserted successfully")
         else:
             # Ensure admin user exists even if organizations exist
-            admin_exists = db.execute(text("SELECT COUNT(*) FROM users WHERE email = 'admin@ai-automorph.com'")).fetchone()
+            admin_exists = db.execute(text("SELECT COUNT(*) FROM users WHERE email = 'admin@local.com'")).fetchone()
             if admin_exists[0] == 0:
                 import hashlib
                 password = "password"
@@ -91,7 +91,7 @@ def init_database():
                     org_exists = db.execute(text("SELECT id FROM organizations WHERE name = 'Demo Restaurant'")).fetchone()
                 
                 org_id = org_exists[0]
-                db.execute(text(f"INSERT INTO users (email, password_hash, name, role, organization_id) VALUES ('admin@ai-automorph.com', '{hashed_password}', 'Admin User', 'admin', {org_id})"))
+                db.execute(text(f"INSERT INTO users (email, password_hash, name, role, organization_id) VALUES ('admin@local.com', '{hashed_password}', 'Admin User', 'admin', {org_id})"))
                 db.commit()
                 logger.info("Admin user created")
         

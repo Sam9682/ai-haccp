@@ -37,7 +37,7 @@ if docker-compose ps | grep -q "Up"; then
     echo "📚 API Documentation: https://ai-haccp.swautomorph.com/api/docs"
     echo ""
     echo "🔐 Default Login:"
-    echo "   Email: admin@ai-automorph.com"
+    echo "   Email: admin@local.com"
     echo "   Password: password"
 else
     echo "❌ Failed to start services. Check logs with: docker-compose logs"

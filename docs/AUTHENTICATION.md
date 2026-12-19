@@ -5,7 +5,7 @@ The AI-HACCP platform now supports two authentication methods:
 ## 1. Direct Login (Username/Password)
 
 ### Default Admin User
-- **Email**: `admin@ai-automorph.com`
+- **Email**: `admin@local.com`
 - **Password**: `password`
 - **Role**: `admin`
 
@@ -16,7 +16,7 @@ The admin user is automatically created when the application starts for the firs
 # Via API
 curl -X POST http://localhost:9001/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"email": "admin@ai-automorph.com", "password": "password"}'
+  -d '{"email": "admin@local.com", "password": "password"}'
 
 # Via Web Interface
 # Navigate to the login page and use the credentials above

@@ -12,7 +12,7 @@ def test_login():
     
     # Test data
     login_data = {
-        "email": "admin@ai-automorph.com",
+        "email": "admin@local.com",
         "password": "password"
     }
     
@@ -100,7 +100,7 @@ if __name__ == "__main__":
         print("\nYou can now access the platform at:")
         print("https://agentic-ai-plateform.com:8081")
         print("\nLogin credentials:")
-        print("Email: admin@ai-automorph.com")
+        print("Email: admin@local.com")
         print("Password: password")
         sys.exit(0)
     else:

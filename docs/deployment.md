@@ -135,7 +135,7 @@ Secrets come from environment variables or a secret store. They are never in the
 
 1. Remove the file from the index: `git rm --cached .env.prod`. Keep it ignored through `.gitignore`. Deciding whether to rewrite history is the owner's decision. Without a rewrite, treat every value in history as exposed.
 2. Rotate every real value that file held: `JWT_SECRET` (it signs all legacy JWTs, so rotating it signs out legacy sessions), `POSTGRES_PASSWORD`, the credentials inside `DATABASE_URL`, and treat `POSTGRES_USER` and `POSTGRES_DB` as exposed. The audit could not tell placeholders from real values, so treat all as real until the owner confirms.
-3. Change or remove the demo administrator `admin@ai-automorph.com` and its trivial password in every environment that ever ran `create_demo_user.py`, `create_demo_data.py`, `scripts/setup-demo.sql`, or the legacy `ensure_admin_user`.
+3. Change or remove the demo administrator `admin@local.com` and its trivial password in every environment that ever ran `create_demo_user.py`, `create_demo_data.py`, `scripts/setup-demo.sql`, or the legacy `ensure_admin_user`.
 4. Set `SECRET_KEY` and `JWT_SECRET` explicitly. The Compose default `change-this-in-production` for `SECRET_KEY` is not acceptable in production.
 
 Rotation of the secrets of this stack:

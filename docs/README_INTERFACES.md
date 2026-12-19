@@ -45,7 +45,7 @@ The AI-HACCP platform provides multiple ways to interact with the system, making
 ```bash
 curl -X POST "http://ai-haccp.swautomorph.com:8000/auth/login" \
   -H "Content-Type: application/json" \
-  -d '{"email": "admin@ai-automorph.com", "password": "password"}'
+  -d '{"email": "admin@local.com", "password": "password"}'
 ```
 
 ### Core Endpoints
@@ -122,7 +122,7 @@ chmod +x cli_client.py
 
 ```bash
 # Login
-./cli_client.py login --email admin@ai-automorph.com
+./cli_client.py login --email admin@local.com
 
 # Log temperature
 ./cli_client.py log-temp --location "Walk-in Cooler" --temperature 2.5
@@ -237,7 +237,7 @@ All interfaces are mobile-responsive:
 from api_examples import HACCPAPIClient
 
 client = HACCPAPIClient()
-client.login("admin@ai-automorph.com", "password")
+client.login("admin@local.com", "password")
 client.log_temperature("Freezer", -18.0)
 ```
 
@@ -262,7 +262,7 @@ const response = await fetch('/api/temperature-logs', {
 curl -X POST "http://ai-haccp.swautomorph.com:8000/temperature-logs" \
   -H "Authorization: Bearer $(curl -s -X POST "http://ai-haccp.swautomorph.com:8000/auth/login" \
   -H "Content-Type: application/json" \
-  -d '{"email":"admin@ai-automorph.com","password":"password"}' | jq -r '.access_token')" \
+  -d '{"email":"admin@local.com","password":"password"}' | jq -r '.access_token')" \
   -H "Content-Type: application/json" \
   -d '{"location": "Walk-in Cooler", "temperature": 2.5}'
 ```

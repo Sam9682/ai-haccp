@@ -64,7 +64,7 @@ setup: ## Initial setup with demo data
 	docker-compose up -d postgres
 	sleep 10
 	docker-compose up -d api
-	@echo "✅ Setup complete! Demo login: admin@ai-automorph.com / password"
+	@echo "✅ Setup complete! Demo login: admin@local.com / password"
 check-static: ## Static checks: no shared imports, no numeric thresholds
 	bash scripts/check_no_shared_imports.sh
 	python3 scripts/check_no_thresholds.py

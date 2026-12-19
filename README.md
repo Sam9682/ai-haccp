@@ -97,7 +97,7 @@ sleep 30
 # Test login endpoint
 curl -X POST http://localhost:8000/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"email":"admin@ai-automorph.com","password":"password"}'
+  -d '{"email":"admin@local.com","password":"password"}'
 ```
 
 ### Configuration
@@ -129,7 +129,7 @@ docker-compose -f docker-compose.yml -f docker-compose.https.yml up -d
 - **Web Interface**: http://localhost:3000
 - **API Documentation**: http://localhost:8000/docs
 - **Health Check**: http://localhost:8000/health
-- **Default Login**: admin@ai-automorph.com / password
+- **Default Login**: admin@local.com / password
 
 ### API Usage
 
@@ -138,7 +138,7 @@ docker-compose -f docker-compose.yml -f docker-compose.https.yml up -d
 # Get JWT token
 TOKEN=$(curl -s -X POST http://localhost:8000/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"email":"admin@ai-automorph.com","password":"password"}' \
+  -d '{"email":"admin@local.com","password":"password"}' \
   | jq -r '.access_token')
 ```
 

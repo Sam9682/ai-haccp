@@ -114,9 +114,9 @@ def run_scenario(client):
     call("health", "GET", "/health")
     call("help", "GET", "/help")
     call("login_bad_password", "POST", "/auth/login",
-         json={"email": "admin@ai-automorph.com", "password": "wrong"})
+         json={"email": "admin@local.com", "password": "wrong"})
     body = call("login", "POST", "/auth/login",
-                json={"email": "admin@ai-automorph.com", "password": "password"})
+                json={"email": "admin@local.com", "password": "password"})
     state["token"] = body["access_token"]
     call("no_token", "GET", "/temperature-logs", headers={})
     call("bad_token", "GET", "/temperature-logs", headers={"Authorization": "Bearer nope"})

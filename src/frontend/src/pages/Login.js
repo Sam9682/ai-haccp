@@ -246,7 +246,7 @@ export default function Login() {
           </Typography>
           
           <Typography variant="caption" color="textSecondary" align="center" display="block" sx={{ mt: 1 }}>
-            <strong>Direct login:</strong> Admin / password or admin@ai-automorph.com / password<br/>
+            <strong>Direct login:</strong> Admin / password or admin@local.com / password<br/>
             <strong>SSO:</strong> Use swautomorph.com credentials
           </Typography>
         </Paper>

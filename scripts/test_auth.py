@@ -14,7 +14,7 @@ def test_direct_login():
     print("Testing direct login...")
     
     response = requests.post(f"{HACCP_URL}/auth/login", json={
-        "email": "admin@ai-automorph.com",
+        "email": "admin@local.com",
         "password": "password"
     })
     

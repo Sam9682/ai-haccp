@@ -94,7 +94,7 @@ def main():
     
     # Login
     print("🔐 Logging in...")
-    if client.login("admin@ai-automorph.com", "password"):
+    if client.login("admin@local.com", "password"):
         print("✅ Login successful")
     else:
         print("❌ Login failed")
