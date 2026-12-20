@@ -41,6 +41,15 @@ export function AuthProvider({ children }) {
     setLoading(false);
   }, []);
 
+  // FastAPI validation errors return `detail` as an array of objects.
+  // Rendering that in React crashes (blank page), so convert it to a string.
+  const formatError = (error, fallback) => {
+    const data = error.response?.data;
+    if (data && typeof data.detail === 'string') return data.detail;
+    if (data && data.detail !== undefined) return JSON.stringify(data, null, 2);
+    return error.message || fallback;
+  };
+
   const login = async (email, password) => {
     try {
       console.log('Attempting login with:', email);
@@ -57,7 +66,7 @@ export function AuthProvider({ children }) {
       return { success: true };
     } catch (error) {
       console.error('Login error:', error);
-      return { success: false, error: error.response?.data?.detail || error.message || 'Login failed' };
+      return { success: false, error: formatError(error, 'Login failed') };
     }
   };
 
@@ -76,8 +85,7 @@ export function AuthProvider({ children }) {
       return { success: true };
     } catch (error) {
       console.error('SSO login error:', error.response?.data || error.message);
-      const errorMessage = error.response?.data?.detail || error.message || 'SSO login failed';
-      return { success: false, error: errorMessage };
+      return { success: false, error: formatError(error, 'SSO login failed') };
     }
   };
 
