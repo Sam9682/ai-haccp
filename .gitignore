@@ -49,7 +49,9 @@ static/uploads/
 ssl/
 
 # IDE files
+.kiro
 .kiro/
+.kiro/*
 .vscode/
 .idea/
 *.swp
@@ -97,3 +99,6 @@ models/
 # Temporary deployment files
 deploy.log
 install.log
+
+# skills
+agentic-ai-plateform--skills/
