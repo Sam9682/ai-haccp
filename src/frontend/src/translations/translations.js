@@ -49,7 +49,7 @@ export const translations = {
     signingIn: 'Signing In...',
     emailAddress: 'Email Address',
     password: 'Password',
-    demo: 'Demo: admin@local.com / password',
+    demo: 'Use AI-HACCP as an agentic AI plugin. Add this HTTPS MCP link to your AI platform, e.g. https://agentic-ai-plateform.com/admin/ai-haccp/mcp',
     
     // AI Chat
     aiAssistant: 'AI Assistant',
@@ -229,7 +229,7 @@ export const translations = {
     signingIn: 'Connexion...',
     emailAddress: 'Adresse e-mail',
     password: 'Mot de passe',
-    demo: 'Démo: admin@local.com / password',
+    demo: "Utilisez AI-HACCP comme plugin d'IA agentique. Ajoutez ce lien MCP HTTPS à votre plateforme d'IA, par exemple https://agentic-ai-plateform.com/admin/ai-haccp/mcp",
     
     // AI Chat
     aiAssistant: 'Assistant IA',
