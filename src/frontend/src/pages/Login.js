@@ -8,7 +8,8 @@ import {
   Box,
   Alert,
   Divider,
-  Chip
+  Chip,
+  Link
 } from '@mui/material';
 import { useAuth } from '../services/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
@@ -28,6 +29,9 @@ export default function Login() {
   const { language } = useLanguage();
   const navigate = useNavigate();
   const location = useLocation();
+  // MCP endpoint built from the current origin and app prefix,
+  // e.g. https://agentic-ai-plateform.com/lebouzou/ai-haccp/mcp
+  const mcpUrl = `${window.location.origin}${BASE_PATH}/mcp`;
 
   useEffect(() => {
     console.log('User state changed:', user);
@@ -243,6 +247,10 @@ export default function Login() {
           
           <Typography variant="body2" color="textSecondary" align="center" sx={{ mt: 2 }}>
             {t('demo', language)}
+            <br />
+            <Link href={mcpUrl} target="_blank" rel="noopener noreferrer" sx={{ wordBreak: 'break-all' }}>
+              {mcpUrl}
+            </Link>
           </Typography>
         </Paper>
       </Box>
